@@ -32,6 +32,7 @@ Tant que ces politiques ne vivent que dans le tableau de bord Supabase :
 | `16_annonces_captees.sql` | **Migration** — table `annonces_captees` (les offres des groupes WhatsApp, une par empreinte) et `confreres.wa_alias` (le nom d'un confrère dans les exports). **À jouer AVANT de déployer le CRM** : `TABLE_COLS.confreres` demande `wa_alias`, sans la colonne la liste des confrères se vide. Contrôle attendu : `1, 23, 1, 4`. |
 | `22_quartiers.sql` | **Migration** — référentiel `quartiers` (liste du site, périphérie, Yaoundé, alias), colonnes ajoutées `annonces_captees.quartier_id` / `quartier_source`, fonction `quartiers_rattacher()` (rejouable, ne touche pas aux corrections `manuel`), vue `annonces_sans_quartier` à corriger à la main. Dépend de `16`. Contrôle : une cellule JSON, `alias_en_double` vide. |
 | `23_quartiers_alias.sql` | **Migration** — alias issus du contrôle, villes hors zone (`ville = 'Autre'` : Kribi, Mfou, Edéa…), périphérie PK28–PK40, et `quartier_trouver` ignore les itinéraires (« route de Kribi »). Relance le rattachement. Dépend de `22`. |
+| `24_stats_quartiers.sql` | **Migration** — prix/m² des TERRAINS par quartier de Douala (P25, médiane, P75) pour « Trouver mon quartier » : `stats_quartiers_params` (fenêtre, seuil n ≥ 15, bornes, IQR), vue `stats_terrains_tri` (le sort de chaque annonce : doublon, hors_bornes, aberrant, garde), `stats_quartiers` + journal, `stats_quartiers_rafraichir()` planifiée le lundi 5h00 (`stats-quartiers-hebdo`). Dépend de `18`, `22`, `23`. |
 
 ## Mettre à jour après un changement de schéma
 
