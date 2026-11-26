@@ -35,6 +35,7 @@ Tant que ces politiques ne vivent que dans le tableau de bord Supabase :
 | `24_stats_quartiers.sql` | **Migration** — prix/m² des TERRAINS par quartier de Douala (P25, médiane, P75) pour « Trouver mon quartier » : `stats_quartiers_params` (fenêtre, seuil n ≥ 15, bornes, IQR), vue `stats_terrains_tri` (le sort de chaque annonce : doublon, hors_bornes, aberrant, garde), `stats_quartiers` + journal, `stats_quartiers_rafraichir()` planifiée le lundi 5h00 (`stats-quartiers-hebdo`). Dépend de `18`, `22`, `23`. |
 | `25_stats_precision.sql` | **Migration** — intervalle de confiance à 95 % de la médiane (méthode des rangs, `rang_ic_mediane`), `precision_mediane`, et `niveau` : `fiable` (n ≥ 10 et ± 30 %), `indicatif` (n ≥ 8 et ± 30 %), `insuffisant`. Le seuil passe de 15 à 10. Remplace `stats_quartiers_rafraichir()`. Dépend de `24`. |
 | `26_stats_export.sql` | **Migration** — `stats_quartiers_export()` : l'objet JSON public de « Trouver mon quartier » (agrégats arrondis, aucun minimum, aucune annonce), appelé par `tools/export-quartiers.js` du dépôt du site avec la clé service_role. Interdit à anon. Dépend de `25`. |
+| `27_quartiers_coordonnees.sql` | **Données** — coordonnées OpenStreetMap des quartiers publiés : quatre manquantes (Yassa, Japoma, Lendi, Bonadiwoto), deux fausses (Logpom, Kotto), cinq recalées. Ne remplace que les anciennes valeurs. Dépend de `22`. |
 
 ## Mettre à jour après un changement de schéma
 
