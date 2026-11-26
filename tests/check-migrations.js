@@ -70,6 +70,10 @@ function run() {
     for (const m of sql.matchAll(/create table (?:if not exists )?public\.(\w+)/g)) {
       connues.add(m[1]);
     }
+    /* Une vue se lit comme une table (sql/22 : annonces_sans_quartier). */
+    for (const m of sql.matchAll(/create (?:or replace )?view public\.(\w+)/g)) {
+      connues.add(m[1]);
+    }
 
     const manquantes = referencees(sql).filter(t => !connues.has(t));
     if (manquantes.length) {
