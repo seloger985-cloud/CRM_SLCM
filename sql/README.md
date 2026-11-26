@@ -31,6 +31,7 @@ Tant que ces politiques ne vivent que dans le tableau de bord Supabase :
 | `19_bilan_semaine.sql` | **Migration** — planifie le bilan Telegram du samedi 18h00 (`daily-digest-semaine`). Dépend de `18` et de `daily-digest` version `2026-11-10-b` ou plus. Contrôle attendu : `3` (les trois tâches planifiées). |
 | `16_annonces_captees.sql` | **Migration** — table `annonces_captees` (les offres des groupes WhatsApp, une par empreinte) et `confreres.wa_alias` (le nom d'un confrère dans les exports). **À jouer AVANT de déployer le CRM** : `TABLE_COLS.confreres` demande `wa_alias`, sans la colonne la liste des confrères se vide. Contrôle attendu : `1, 23, 1, 4`. |
 | `22_quartiers.sql` | **Migration** — référentiel `quartiers` (liste du site, périphérie, Yaoundé, alias), colonnes ajoutées `annonces_captees.quartier_id` / `quartier_source`, fonction `quartiers_rattacher()` (rejouable, ne touche pas aux corrections `manuel`), vue `annonces_sans_quartier` à corriger à la main. Dépend de `16`. Contrôle : une cellule JSON, `alias_en_double` vide. |
+| `23_quartiers_alias.sql` | **Migration** — alias issus du contrôle, villes hors zone (`ville = 'Autre'` : Kribi, Mfou, Edéa…), périphérie PK28–PK40, et `quartier_trouver` ignore les itinéraires (« route de Kribi »). Relance le rattachement. Dépend de `22`. |
 
 ## Mettre à jour après un changement de schéma
 
