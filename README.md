@@ -21,6 +21,7 @@ lit les annonces en direct — sans jamais les recopier.
 | **Activités** | Journal des appels, rendez-vous, e-mails, visites et conversations WhatsApp. Une visite, un rendez-vous ou un WhatsApp ne s'enregistre pas sans suite décidée. |
 | **Paiements** | Encaissements rattachés à un client et à un bien. |
 | **Factures** | Page dédiée (`facture.html`), numérotation automatique, export PDF. |
+| **Facture de gérance** | (Gérance → Portefeuille par propriétaire → « Facturer la gérance », ou depuis la fiche d'un immeuble.) Une facture par propriétaire, tous ses immeubles cochés, sur une période libre : une ligne par logement, un sous-total par immeuble. La commission porte sur les loyers **encaissés** de la période (mois couvert) au taux du bail ; les impayés sont signalés, pas facturés. Chaque ligne garde les loyers qu'elle facture, et un loyer déjà facturé n'est plus proposé. |
 | **Tâches** | Ce qu'il reste à faire, avec échéance. |
 | **Automatisation** | Relances suggérées : visites proches, paiements en retard, clients sans activité. |
 | **Pipeline** | Vue kanban, glisser-déposer pour faire avancer un client. |
