@@ -7770,6 +7770,25 @@ function geranceInvoiceData(o) {
   return { groups: groups, total: groups.reduce((s, g) => s + g.total, 0), alertes: alertes };
 }
 
+/* La période proposée à l'ouverture : du premier au dernier mois qui ont un
+   loyer PAYÉ et pas encore facturé. C'est exactement ce qui est facturable.
+
+   Avant le 27/11/2026, l'écran proposait les six derniers mois révolus
+   (mai à octobre ce jour-là) : les loyers de novembre et décembre, payés
+   d'avance, n'apparaissaient pas, et rien ne disait qu'il fallait déplacer
+   le mois de fin. Ces six mois ne restent qu'en repli, quand il n'y a rien
+   à facturer. Fonction PURE : `moisCourant` est passé, pas lu. */
+function geranceDefaultPeriod(o, moisCourant) {
+  const tout = geranceInvoiceData(Object.assign({}, o, { from: '0000-01-01', to: '9999-12-01' }));
+  const mois = [];
+  tout.groups.forEach(g => g.lignes.forEach(l => (l.periods || []).forEach(p => mois.push(p))));
+  if (!mois.length) {
+    return { from: addMonths(moisCourant, -6), to: addMonths(moisCourant, -1) };
+  }
+  mois.sort();
+  return { from: mois[0], to: mois[mois.length - 1] };
+}
+
 /* Les loyers déjà portés par une facture de gérance non annulée.
    null si la lecture échoue : on ne sait pas, et on le dit — mieux vaut
    un avertissement qu'une garde silencieusement absente. */
@@ -7814,10 +7833,11 @@ async function showGeranceInvoice(landlordId, buildingId = null) {
     return;
   }
 
-  /* Par défaut, les six derniers mois révolus : c'est la cadence prévue. */
-  const auj = new Date().toISOString().slice(0, 7) + '-01';
-  const defTo = addMonths(auj, -1), defFrom = addMonths(auj, -6);
   const choisis = new Set(buildingId ? [String(buildingId)] : immeubles.map(i => String(i.id)));
+  const { from: defFrom, to: defTo } = geranceDefaultPeriod({
+    landlordId, buildingIds: [...choisis], properties, leases, payments, clients,
+    invoiced: invoiced || new Set()
+  }, new Date().toISOString().slice(0, 7) + '-01');
 
   mainContent.innerHTML = `
     <h2>Facturer la gérance</h2>

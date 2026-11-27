@@ -153,6 +153,33 @@ function run() {
   ok('pas de flèche → dans ce qui part au PDF (glyphe absent des polices jsPDF)',
      !/'\s*→\s*'/.test(script));
 
+  /* ── Période proposée à l'ouverture ──
+     Cas réel du 27/11/2026 : loyers payés d'avance jusqu'à décembre, et
+     l'écran proposait mai → octobre. */
+  const periode = new Function([
+    grab(/const MOIS_FR = \[[\s\S]*?\];/, 'MOIS_FR'),
+    grab(/function periodLabel[\s\S]*?\n}/, 'periodLabel'),
+    grab(/function firstOfMonth[\s\S]*?\n}/, 'firstOfMonth'),
+    grab(/function addMonths[\s\S]*?\n}/, 'addMonths'),
+    grab(/function floorLabel[\s\S]*?\n}/, 'floorLabel'),
+    grab(/function geranceMonthsLabel[\s\S]*?\n}/, 'geranceMonthsLabel'),
+    grab(/function geranceInvoiceData[\s\S]*?\n}/, 'geranceInvoiceData'),
+    grab(/function geranceDefaultPeriod[\s\S]*?\n}/, 'geranceDefaultPeriod')
+  ].join('\n') + '\nreturn geranceDefaultPeriod;')();
+
+  const avance = payments.concat([
+    pay(40, 100, '2026-11-01', 150000, 'paid'),
+    pay(41, 100, '2026-12-01', 150000, 'paid')   // payé d'avance
+  ]);
+  const p1 = periode({ landlordId: PROPRIO, buildingIds: [1, 2], properties, leases,
+    payments: avance, clients, invoiced: new Map([['7', 'FAC-2026-0040']]) }, '2026-11-01');
+  eq('période proposée : jusqu’au dernier loyer payé, décembre compris', p1.to, '2026-12-01');
+  eq('période proposée : depuis le premier loyer payé non facturé', p1.from, '2026-05-01');
+
+  const p2 = periode({ landlordId: PROPRIO, buildingIds: [1, 2], properties, leases,
+    payments: [], clients }, '2026-11-01');
+  eq('rien à facturer : repli sur les six derniers mois révolus', p2.from + ' → ' + p2.to, '2026-05-01 → 2026-10-01');
+
   /* ── Corriger une échéance, saisir une date sans inversion ── */
   const dates = new Function([
     grab(/const MOIS_FR = \[[\s\S]*?\];/, 'MOIS_FR'),
