@@ -322,6 +322,18 @@
     }
     table.inv-table tbody td.right { text-align: right; }
     table.inv-table tbody tr.empty-row td { padding: 16px 6px; }
+    /* Gérance : une ligne d'en-tête par immeuble, puis ses logements. */
+    table.inv-table tbody tr.gerance-group td {
+      padding: 12px 6px 6px; background: #fff8f0;
+      border-bottom: 1px solid rgba(255,122,0,.45);
+    }
+    table.inv-table .gerance-group-title { font-weight: 700; color: #ff7a00; }
+    table.inv-table .gerance-group-sub { font-size: 12px; color: #666; }
+    table.inv-table .gerance-drop {
+      border: none; background: none; color: #999; cursor: pointer;
+      font-size: 12px; padding: 0 0 0 6px;
+    }
+    table.inv-table .gerance-drop:hover { color: #b91c1c; }
     table.inv-table .desc-main {
       display: block; font-weight: 600; font-size: 13px;
       margin-bottom: 4px;
@@ -666,6 +678,8 @@ table.inv-table {
     <button class="type-btn" type="button" data-type="vente">Vente</button>
     <button class="type-btn" type="button" data-type="visite">Visite</button>
     <button class="type-btn" type="button" data-type="commercial">Commercial</button>
+    <button class="type-btn" type="button" data-type="gerance"
+            title="Les lignes se préparent depuis le CRM : Gérance → Portefeuille par propriétaire → Facturer la gérance">Gérance</button>
   </div>
 
   <!-- Document Facture (zone capturée pour PDF) -->
@@ -748,6 +762,8 @@ table.inv-table {
           <th class="right" style="width:24%">Montant (FCFA)</th>
         </tr>
       </thead>
+      <!-- Lignes de gérance : construites par renderGerance(), une par logement. -->
+      <tbody id="geranceBody"></tbody>
       <tbody>
 
         <tr class="row-location">
@@ -955,7 +971,96 @@ table.inv-table {
     let currentInvoiceNum  = null;     // Numéro FAC-AAAA-NNNN
     let currentStatus      = 'brouillon';  // brouillon | emise | payee | annulee
     const activeTypes      = new Set(['location']);  // prestations actives
-    const lineTotals       = { location:0, vente:0, visite:0, commercial:0, libre:0 };
+    const lineTotals       = { location:0, vente:0, visite:0, commercial:0, gerance:0, libre:0 };
+    /* Les prestations à ligne UNIQUE, dont les champs sont dans le HTML.
+       La gérance n'en fait pas partie : elle porte autant de lignes que de
+       logements, construites par renderGerance(). */
+    const FIXED_TYPES      = ['location','vente','visite','commercial'];
+
+    /* ─── Gérance ───
+       Les lignes viennent du CRM (écran « Facturer la gérance »), déjà
+       calculées sur les loyers encaissés. Ici on les affiche, on peut en
+       retirer une, on les enregistre et on les imprime — on ne les recalcule
+       pas : la base et le taux sont ceux des baux. */
+    let geranceGroups = [];   // [{ id, title, district, lignes:[{label, detail1, detail2, base, rate, amount, lease_id, property_id, payment_ids, periods}] }]
+    let geranceMeta   = null; // { landlord_id, from, to }
+    const GERANCE_DRAFT_KEY = 'slcm_facture_gerance_draft';
+
+    function geranceTotal() {
+      return geranceGroups.reduce((s, g) =>
+        s + g.lignes.reduce((t, l) => t + (Number(l.amount) || 0), 0), 0);
+    }
+
+    function renderGerance() {
+      const body = document.getElementById('geranceBody');
+      body.textContent = '';
+      geranceGroups = geranceGroups.filter(g => g.lignes.length);
+      geranceGroups.forEach((g, gi) => {
+        const sous = g.lignes.reduce((t, l) => t + (Number(l.amount) || 0), 0);
+        const tr = document.createElement('tr');
+        tr.className = 'gerance-group';
+        const td = document.createElement('td');
+        td.colSpan = 3;
+        const t = document.createElement('span');
+        t.className = 'gerance-group-title';
+        t.textContent = g.title + (g.district ? ' — ' + g.district : '');
+        td.appendChild(t);
+        const tdS = document.createElement('td');
+        tdS.className = 'right gerance-group-sub';
+        tdS.textContent = 'Sous-total ' + fmtFCFA(sous);
+        tr.appendChild(td); tr.appendChild(tdS);
+        body.appendChild(tr);
+
+        g.lignes.forEach((l, li) => {
+          const r = document.createElement('tr');
+          const d = document.createElement('td');
+          const main = document.createElement('span');
+          main.className = 'desc-main';
+          main.textContent = l.label;
+          const drop = document.createElement('button');
+          drop.type = 'button';
+          drop.className = 'gerance-drop';
+          drop.title = 'Retirer cette ligne de la facture';
+          drop.textContent = '✕';
+          drop.addEventListener('click', () => {
+            g.lignes.splice(li, 1);
+            renderGerance();
+            calcTotals();
+          });
+          main.appendChild(drop);
+          d.appendChild(main);
+          [l.detail1, l.detail2].filter(Boolean).forEach(txt => {
+            const s = document.createElement('span');
+            s.className = 'desc-detail1';
+            s.textContent = txt;
+            d.appendChild(s);
+          });
+          const b = document.createElement('td'); b.className = 'right';
+          b.textContent = (Number(l.base) || 0).toLocaleString('fr-FR');
+          const x = document.createElement('td'); x.className = 'right';
+          x.textContent = (Number(l.rate) || 0).toLocaleString('fr-FR') + ' %';
+          const m = document.createElement('td'); m.className = 'right';
+          const mc = document.createElement('span'); mc.className = 'total-cell';
+          mc.textContent = fmtFCFA(Number(l.amount) || 0);
+          m.appendChild(mc);
+          [d, b, x, m].forEach(c => r.appendChild(c));
+          body.appendChild(r);
+        });
+      });
+      lineTotals.gerance = geranceTotal();
+    }
+
+    /* Regroupe des line_items enregistrés (type 'gerance', à plat) en
+       groupes par immeuble, dans l'ordre d'origine. */
+    function groupsFromItems(items) {
+      const out = [];
+      items.forEach(it => {
+        let g = out.find(x => String(x.id) === String(it.group_id) && x.title === it.group);
+        if (!g) { g = { id: it.group_id, title: it.group || 'Immeuble', district: it.group_district || '', lignes: [] }; out.push(g); }
+        g.lignes.push(it);
+      });
+      return out;
+    }
 
     /* ─── Helpers ─── */
     function readNum(id) {
@@ -976,15 +1081,22 @@ table.inv-table {
 
     /* ─── Sélecteur prestations ─── */
     function updateRows() {
-      ['location','vente','visite','commercial'].forEach(t => {
+      FIXED_TYPES.forEach(t => {
         document.querySelectorAll('.row-' + t).forEach(r => {
           r.style.display = activeTypes.has(t) ? '' : 'none';
         });
       });
+      document.getElementById('geranceBody').style.display = activeTypes.has('gerance') ? '' : 'none';
     }
     document.querySelectorAll('.type-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const type = btn.dataset.type;
+        /* Pas de ligne de gérance saisie à la main : elles se calculent sur
+           les baux et les loyers encaissés, depuis le CRM. */
+        if (type === 'gerance' && !activeTypes.has(type) && !geranceGroups.length) {
+          showToast('Prépare la gérance depuis le CRM : Gérance → Portefeuille → Facturer la gérance', 'info');
+          return;
+        }
         if (activeTypes.has(type)) {
           if (activeTypes.size === 1) return; // au moins 1 actif
           activeTypes.delete(type);
@@ -1086,12 +1198,22 @@ table.inv-table {
       return parts.join(' ').trim();
     }
 
-    function calcTotals() {
+    /* Le sous-total des prestations actives — SOURCE UNIQUE, lue par l'écran,
+       la sauvegarde et le PDF. Ils tenaient chacun leur propre boucle sur la
+       liste des types : ajouter la gérance à trois endroits, c'était trois
+       occasions d'en oublier un et d'imprimer un autre total que celui
+       enregistré. */
+    function activeSubtotal() {
       let sub = 0;
-      ['location','vente','visite','commercial'].forEach(t => {
+      FIXED_TYPES.forEach(t => {
         if (activeTypes.has(t)) sub += lineTotals[t] || 0;
       });
-      sub += lineTotals.libre || 0;  // ligne libre toujours comptée
+      if (activeTypes.has('gerance')) sub += geranceTotal();
+      return sub + (lineTotals.libre || 0);  // ligne libre toujours comptée
+    }
+
+    function calcTotals() {
+      const sub = activeSubtotal();
       const remise = readNum('remise');
       const base = Math.max(0, sub - remise);
       const tvaRate = readNum('tvaRate');
@@ -1182,7 +1304,17 @@ table.inv-table {
         const el = document.getElementById('taux-' + t);
         if (el) el.value = '1 mois';
       });
-      ['location','vente','visite','commercial','libre'].forEach(t => lineTotals[t] = 0);
+      ['location','vente','visite','commercial','gerance','libre'].forEach(t => lineTotals[t] = 0);
+      geranceGroups = [];
+      geranceMeta = null;
+      renderGerance();
+      try { localStorage.removeItem(GERANCE_DRAFT_KEY); } catch (e) {}
+      activeTypes.delete('gerance');
+      if (activeTypes.size === 0) activeTypes.add('location');
+      document.querySelectorAll('.type-btn').forEach(btn => {
+        btn.classList.toggle('active', activeTypes.has(btn.dataset.type));
+      });
+      updateRows();
       ['location','vente','visite','commercial','libre'].forEach(t => {
         const c = document.getElementById('total-' + t);
         if (c) c.textContent = '—';
@@ -1592,10 +1724,75 @@ table.inv-table {
       document.getElementById('propertyUnlinkBtn').addEventListener('click', detachProperty);
     }
 
+    /* ─── Brouillon de gérance (?gerance=1) ───
+       Laissé en localStorage par l'écran « Facturer la gérance » du CRM. Il
+       n'est effacé qu'une fois la facture enregistrée : recharger la page
+       avant de sauvegarder ne doit rien perdre. */
+    const MOIS = ['janvier','février','mars','avril','mai','juin','juillet','août',
+                  'septembre','octobre','novembre','décembre'];
+    function periodFR(p) {
+      const s = String(p || '').split('-');
+      return (MOIS[Number(s[1]) - 1] || '?') + ' ' + s[0];
+    }
+
+    function loadGeranceDraft() {
+      let d = null;
+      try { d = JSON.parse(localStorage.getItem(GERANCE_DRAFT_KEY) || 'null'); } catch (e) { d = null; }
+      if (!d || !Array.isArray(d.groups) || !d.groups.length || !d.landlord) {
+        showToast('Aucune facture de gérance préparée — passe par le CRM', 'error');
+        return;
+      }
+      geranceGroups = d.groups.map(g => ({
+        id: g.id, title: g.title, district: g.district || '',
+        lignes: (g.lignes || []).slice()
+      }));
+      geranceMeta = { landlord_id: d.landlord.id, from: d.from, to: d.to };
+
+      selectedClient = {
+        id: d.landlord.id, name: d.landlord.name, phone: d.landlord.phone,
+        email: d.landlord.email, address: d.landlord.address, district: d.landlord.district
+      };
+      fillClientFields(selectedClient);
+      selectedProperty = null;
+
+      const n = geranceGroups.length;
+      document.getElementById('propertyType').value =
+        'Gérance locative — ' + (n > 1 ? n + ' immeubles' : geranceGroups[0].title);
+      document.getElementById('propertyDistrict').value =
+        [...new Set(geranceGroups.map(g => g.district).filter(Boolean))].join(', ');
+      document.getElementById('propertyRef').value =
+        /* « à » et non une flèche : les polices standard de jsPDF n'ont pas
+           le glyphe, le PDF imprimerait un caractère illisible. */
+        periodFR(d.from) + ' à ' + periodFR(d.to);
+
+      const notes = document.getElementById('invNotes');
+      if (!notes.value.trim()) {
+        notes.value = 'Commission de gérance du mois de ' + periodFR(d.from) + ' au mois de '
+          + periodFR(d.to) + ' inclus, calculée sur les loyers effectivement encaissés. '
+          + 'Les loyers non encaissés sur la période seront facturés après leur encaissement.';
+      }
+
+      activeTypes.clear();
+      activeTypes.add('gerance');
+      document.querySelectorAll('.type-btn').forEach(btn => {
+        btn.classList.toggle('active', activeTypes.has(btn.dataset.type));
+      });
+      renderGerance();
+      updateRows();
+      calcTotals();
+      refreshClientUI();
+      refreshPropertyUI();
+      showToast('Gérance préparée : ' + n + ' immeuble(s), ' + fmtFCFA(geranceTotal()), 'success');
+    }
+
     /* Réhydratation depuis localStorage si on est sur une nouvelle facture (pas ?id=) */
     async function restoreDraftSelections() {
       const urlParams = new URLSearchParams(window.location.search);
       if (urlParams.get('id')) return; // facture existante : pas de restore
+      /* Facture de gérance : le propriétaire vient du brouillon préparé par
+         le CRM. Restaurer ici le dernier client mémorisé l'écraserait — et la
+         facture partirait au nom de quelqu'un d'autre. */
+      if (urlParams.get('gerance')) { loadGeranceDraft(); return; }
 
       let clientId, propertyId;
       try {
@@ -1664,7 +1861,34 @@ table.inv-table {
           visite: 'Visite',
           commercial: 'Commercial'
         };
-        ['location','vente','visite','commercial'].forEach(t => {
+        /* Gérance : une ligne PAR LOGEMENT, à plat, avec son immeuble en
+           `group`. Les `payment_ids` sont la mémoire de ce qui a été facturé :
+           c'est d'eux que le CRM déduit qu'un loyer ne doit plus être proposé. */
+        if (activeTypes.has('gerance')) {
+          geranceGroups.forEach(g => g.lignes.forEach(l => {
+            lineItems.push({
+              type: 'gerance',
+              type_label: 'Gérance',
+              group: g.title,
+              group_id: g.id,
+              group_district: g.district || null,
+              label: l.label,
+              detail1: l.detail1 || null,
+              detail2: l.detail2 || null,
+              base: Number(l.base) || 0,
+              rate: Number(l.rate) || 0,
+              rate_label: (Number(l.rate) || 0) + ' %',
+              amount: Number(l.amount) || 0,
+              lease_id: l.lease_id || null,
+              property_id: l.property_id || null,
+              payment_ids: Array.isArray(l.payment_ids) ? l.payment_ids : [],
+              periods: Array.isArray(l.periods) ? l.periods : [],
+              period_from: geranceMeta ? geranceMeta.from : null,
+              period_to: geranceMeta ? geranceMeta.to : null
+            });
+          }));
+        }
+        FIXED_TYPES.forEach(t => {
           if (!activeTypes.has(t) || lineTotals[t] === 0) return;
           lineItems.push({
             type: t,
@@ -1693,12 +1917,38 @@ table.inv-table {
         }
 
         /* Calculs totaux */
-        let subtotal = 0;
-        ['location','vente','visite','commercial'].forEach(t => {
-          if (activeTypes.has(t)) subtotal += lineTotals[t] || 0;
-        });
-        subtotal += lineTotals.libre || 0;
+        const subtotal = activeSubtotal();
         const discount = readNum('remise');
+
+        /* Un loyer ne se facture qu'une fois. Le CRM l'a vérifié en préparant
+           la facture, mais un second onglet a pu en émettre une entre-temps :
+           on revérifie au moment d'écrire. */
+        const aFacturer = new Set();
+        lineItems.forEach(it => {
+          if (it.type === 'gerance') it.payment_ids.forEach(id => aFacturer.add(String(id)));
+        });
+        if (aFacturer.size) {
+          const { data: autres, error: ea } = await supabase
+            .from('invoices')
+            .select('id, invoice_number, line_items')
+            .or('status.is.null,status.neq.annulee');
+          if (ea) throw ea;
+          const doublons = new Set();
+          (autres || []).forEach(inv => {
+            if (inv.id === currentInvoiceId) return;
+            (inv.line_items || []).forEach(it => {
+              if (it && it.type === 'gerance' && Array.isArray(it.payment_ids)
+                  && it.payment_ids.some(id => aFacturer.has(String(id)))) {
+                doublons.add(inv.invoice_number);
+              }
+            });
+          });
+          if (doublons.size && !confirm('Certains loyers de cette facture sont déjà facturés sur : '
+              + [...doublons].join(', ') + '.\n\nEnregistrer quand même ?')) {
+            showToast('Enregistrement annulé', 'info');
+            return;
+          }
+        }
         const total = Math.max(0, subtotal - discount);
 
         /* Récupérer email utilisateur connecté */
@@ -1772,6 +2022,7 @@ table.inv-table {
           showToast('Facture ' + data.invoice_number + ' enregistrée', 'success');
           /* Facture finalisée : on efface le brouillon localStorage */
           clearPersistedSelections();
+          try { localStorage.removeItem(GERANCE_DRAFT_KEY); } catch (e) {}
 
           /* Met l'URL à jour pour permettre le rechargement */
           window.history.replaceState(null, '', '/facture.html?id=' + data.id);
@@ -2025,7 +2276,20 @@ table.inv-table {
           return ['', ''];
         }
         const rows = [];
-        ['location', 'vente', 'visite', 'commercial'].forEach(t => {
+        if (activeTypes.has('gerance')) {
+          geranceGroups.forEach(g => {
+            const sous = g.lignes.reduce((s, l) => s + (Number(l.amount) || 0), 0);
+            rows.push({ group: true, main: safe(g.title + (g.district ? ' — ' + g.district : '')),
+                        montant: 'Sous-total ' + fmtFCFApdf(sous) });
+            g.lignes.forEach(l => rows.push({
+              main: safe(l.label), d1: safe(l.detail1 || ''), d2: safe(l.detail2 || ''),
+              base: grp(String(Math.round(Number(l.base) || 0))),
+              taux: String(Number(l.rate) || 0).replace('.', ',') + ' %',
+              montant: fmtFCFApdf(Number(l.amount) || 0)
+            }));
+          });
+        }
+        FIXED_TYPES.forEach(t => {
           if (typeof activeTypes !== 'undefined' && !activeTypes.has(t)) return;
           const [b, tx] = baseTaux(t);
           rows.push({
@@ -2046,6 +2310,25 @@ table.inv-table {
         function need(h) { if (y + h > PH - 18) { pdf.addPage(); y = 16; } }
 
         rows.forEach(r => {
+          if (r.group) {
+            /* En-tête d'immeuble : bandeau orange clair, pleine largeur. On
+               réserve aussi la place de la première ligne qui suit, pour ne
+               pas laisser un titre orphelin en bas de page. */
+            const gLines = wrap(r.main, 10, 'bold', CW - 60);
+            const gH = gLines.length * lh(10) + 5;
+            need(gH + 18);
+            pdf.setFillColor(ORANGE_BG[0], ORANGE_BG[1], ORANGE_BG[2]);
+            pdf.rect(M, y, CW, gH, 'F');
+            let gy = y + 3 + lh(10) - 1.5;
+            font('normal', 8.5, GREY);
+            pdf.text(r.montant, montRight, gy, { align: 'right' });
+            font('bold', 10, ORANGE);
+            gLines.forEach(l => { pdf.text(l, descX + 2, gy); gy += lh(10); });
+            y += gH;
+            pdf.setDrawColor(ORANGE[0], ORANGE[1], ORANGE[2]); pdf.setLineWidth(0.3);
+            pdf.line(M, y, RX, y);
+            return;
+          }
           const mainLines = wrap(r.main, 10, 'bold', descColW);
           const d1Lines = r.d1 ? wrap(r.d1, 9.5, 'normal', descColW) : [];
           const d2Lines = r.d2 ? wrap(r.d2, 9.5, 'normal', descColW) : [];
@@ -2075,11 +2358,7 @@ table.inv-table {
         y += 8;
 
         /* ════════ TOTAUX (recalculés — source unique de vérité) ════════ */
-        let sub = 0;
-        ['location', 'vente', 'visite', 'commercial'].forEach(t => {
-          if (typeof activeTypes === 'undefined' || activeTypes.has(t)) sub += lineTotals[t] || 0;
-        });
-        sub += lineTotals.libre || 0;
+        const sub = activeSubtotal();
         const remise = readNum('remise');
         const baseAmt = Math.max(0, sub - remise);
         const tvaRate = readNum('tvaRate');
@@ -2382,7 +2661,10 @@ table.inv-table {
     function receiptObjet() {
       const labels = { location: 'Location', vente: 'Vente', visite: 'Visite', commercial: 'Commercial' };
       const out = [];
-      ['location', 'vente', 'visite', 'commercial'].forEach(function (t) {
+      if (activeTypes.has('gerance') && geranceTotal()) {
+        out.push('Commission de gérance — ' + geranceGroups.map(g => g.title).join(', '));
+      }
+      FIXED_TYPES.forEach(function (t) {
         if (!activeTypes.has(t) || !lineTotals[t]) return;
         const el = document.getElementById('desc-' + t + '-main');
         out.push((el && el.value.trim()) || labels[t]);
@@ -2758,7 +3040,20 @@ table.inv-table {
 
         /* Reconstruire les line_items + activer les bons types */
         activeTypes.clear();
+        /* Les lignes de gérance n'ont pas de champ dans le HTML : on les
+           regroupe par immeuble et renderGerance() les reconstruit. Sans ce
+           tri préalable, la boucle ci-dessous chercherait #desc-gerance-main,
+           qui n'existe pas, et la facture ne se rouvrirait plus. */
+        const itemsGerance = (data.line_items || []).filter(it => it && it.type === 'gerance');
+        geranceGroups = groupsFromItems(itemsGerance);
+        geranceMeta = itemsGerance.length
+          ? { landlord_id: data.client_id, from: itemsGerance[0].period_from, to: itemsGerance[0].period_to }
+          : null;
+        if (itemsGerance.length) activeTypes.add('gerance');
+        renderGerance();
+
         (data.line_items || []).forEach(item => {
+          if (!item || item.type === 'gerance') return;
           if (item.type === 'libre') {
             document.getElementById('desc-libre-main').value = item.label || '';
             document.getElementById('desc-libre-d1').value   = item.detail1 || '';

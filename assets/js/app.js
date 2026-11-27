@@ -7105,6 +7105,9 @@ async function showLandlords() {
           <span class="src-badge src-site">${unites.length} logement(s) · ${loues} loué(s)</span>
         </div>
         <p class="item-meta">${loyers ? formatMoney(loyers) + ' FCFA de loyers en cours' : 'Aucun loyer en cours'}</p>
+        ${prop && immeubles.length ? `<div class="toolbar">
+          <button onclick="showGeranceInvoice(${Number(k)})" class="btn btn-outline">Facturer la gérance</button>
+        </div>` : ''}
         <div class="list">
           ${immeubles.map(im => {
             const siens = logements.filter(u => String(u.parent_id) === String(im.id));
@@ -7182,6 +7185,7 @@ async function showBuilding(id) {
     <div class="toolbar">
       <button onclick="showUnitForm(null, {parent_id:${Number(im.id)}}, ${Number(im.id)})" class="btn btn-primary">Ajouter un logement</button>
       <button onclick="showBuildingForm(${Number(im.id)})" class="ghost-btn">Modifier l'immeuble</button>
+      ${im.landlord_id ? `<button onclick="showGeranceInvoice(${Number(im.landlord_id)}, ${Number(im.id)})" class="ghost-btn">Facturer la gérance</button>` : ''}
       <button onclick="showLandlords()" class="ghost-btn">Retour au portefeuille</button>
     </div>
 
@@ -7500,6 +7504,293 @@ async function saveUnit(id, buildingId) {
     console.error('[immeubles] saveUnit:', e);
     UI.handleError(e);
   }
+}
+
+
+/* ═══════════════ FACTURE DE GÉRANCE ═══════════════
+
+   Demandé le 27/11/2026, pour les immeubles de Makepe et de Denver
+   (Bonamoussadi), qui ont le même propriétaire.
+
+   Ce que décide l'utilisateur :
+     · UNE facture par propriétaire, qui regroupe ses immeubles, avec un
+       sous-total par immeuble ;
+     · la commission porte sur les loyers ENCAISSÉS. Un loyer resté
+       impayé ne rapporte rien à l'agence : il est signalé, pas facturé ;
+     · la période est libre (mois de début, mois de fin). Plus tard ce sera
+       tous les six mois — c'est la même chose avec un écart de six mois.
+
+   Le rattachement à la période se fait sur `payments.period`, le MOIS
+   COUVERT par le loyer, et non sur la date d'encaissement : « les loyers de
+   juin à novembre » est ce que le propriétaire lit et vérifie.
+
+   Garde contre la double facturation : chaque ligne enregistre les
+   identifiants des loyers qu'elle facture (`payment_ids`). Un loyer déjà
+   porté par une facture non annulée n'est plus proposé. Sans cela, deux
+   périodes qui se chevauchent factureraient deux fois le même mois.
+
+   Le CRM prépare, la page Facture émet : le brouillon passe par le
+   localStorage (`GERANCE_DRAFT_KEY`), et la numérotation, l'enregistrement,
+   le PDF et le reçu restent ceux de facture.html, sans copie. */
+
+const GERANCE_DRAFT_KEY = 'slcm_facture_gerance_draft';
+
+/* « juin à novembre 2026 (6 mois) », ou la liste si les mois ne se suivent
+   pas : « juin 2026, août 2026 ». */
+function geranceMonthsLabel(periods) {
+  const p = [...new Set(periods || [])].sort();
+  if (!p.length) return '';
+  const suivis = p.every((x, i) => i === 0 || x === addMonths(p[i - 1], 1));
+  if (p.length === 1) return periodLabel(p[0]);
+  if (!suivis) return p.map(periodLabel).join(', ');
+  const [m1, a1] = periodLabel(p[0]).split(' ');
+  const fin = periodLabel(p[p.length - 1]);
+  return (a1 === fin.split(' ')[1] ? m1 : m1 + ' ' + a1) + ' à ' + fin + ' (' + p.length + ' mois)';
+}
+
+/* Fonction PURE : tout lui est donné, rien n'est lu en base. C'est elle que
+   vérifie tests/test-facture-gerance.js.
+
+   `invoiced` : Map (ou Set) des identifiants de loyers déjà facturés. */
+function geranceInvoiceData(o) {
+  const properties = o.properties || [], leases = o.leases || [];
+  const payments = o.payments || [], clients = o.clients || [];
+  const deja = o.invoiced || new Set();
+  const parBien = new Map(properties.map(p => [String(p.id), p]));
+  const parClient = new Map(clients.map(c => [String(c.id), c]));
+
+  const groups = [];
+  const alertes = { sansTaux: [], nonEncaisses: [], dejaFactures: 0 };
+
+  (o.buildingIds || []).forEach(bid => {
+    const im = parBien.get(String(bid));
+    if (!im) return;
+
+    /* Un logement en indivision peut avoir un autre propriétaire que son
+       immeuble : il ne figure que sur la facture de SON propriétaire. */
+    const unites = properties
+      .filter(u => String(u.parent_id) === String(im.id)
+                && String(u.landlord_id || im.landlord_id || '') === String(o.landlordId))
+      .sort((a, b) => (Number(a.floor) || 0) - (Number(b.floor) || 0)
+                   || String(a.unit_label || '').localeCompare(String(b.unit_label || '')));
+
+    const lignes = [];
+    unites.forEach(u => {
+      /* Tous les baux, pas seulement l'actif : un bail clos en cours de
+         période a pu encaisser des loyers qui restent à facturer. */
+      leases.filter(l => String(l.property_id) === String(u.id)).forEach(l => {
+        const ech = payments.filter(p =>
+          String(p.lease_id) === String(l.id)
+          && (!p.kind || p.kind === 'rent')
+          && p.period
+          && String(p.period).slice(0, 10) >= o.from
+          && String(p.period).slice(0, 10) <= o.to);
+
+        const payes = ech.filter(p => p.status === 'paid');
+        const nouveaux = payes.filter(p => !deja.has(String(p.id)));
+        alertes.dejaFactures += payes.length - nouveaux.length;
+
+        const loc = parClient.get(String(l.tenant_id));
+        const nomLogement = [floorLabel(u.floor), u.unit_label].filter(Boolean).join(' — ') || u.title;
+
+        ech.filter(p => p.status !== 'paid').forEach(p => alertes.nonEncaisses.push({
+          logement: nomLogement, immeuble: im.title,
+          locataire: (loc && loc.name) || '', period: String(p.period).slice(0, 10),
+          amount: Number(p.amount) || 0
+        }));
+        if (!nouveaux.length) return;
+
+        const taux = Number(l.commission_rate) || 0;
+        if (!taux) alertes.sansTaux.push({ logement: nomLogement, immeuble: im.title, lease_id: l.id });
+
+        const base = nouveaux.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const mois = nouveaux.map(p => String(p.period).slice(0, 10)).sort();
+        lignes.push({
+          property_id: u.id,
+          lease_id: l.id,
+          label: nomLogement,
+          detail1: 'Locataire : ' + ((loc && loc.name) || '—'),
+          detail2: 'Loyers encaissés : ' + geranceMonthsLabel(mois),
+          periods: mois,
+          base: base,
+          rate: taux,
+          amount: Math.round(base * taux / 100),
+          payment_ids: nouveaux.map(p => p.id)
+        });
+      });
+    });
+
+    groups.push({
+      id: im.id,
+      title: im.title,
+      district: im.district || '',
+      lignes: lignes,
+      total: lignes.reduce((s, x) => s + x.amount, 0)
+    });
+  });
+
+  return { groups: groups, total: groups.reduce((s, g) => s + g.total, 0), alertes: alertes };
+}
+
+/* Les loyers déjà portés par une facture de gérance non annulée.
+   null si la lecture échoue : on ne sait pas, et on le dit — mieux vaut
+   un avertissement qu'une garde silencieusement absente. */
+async function geranceInvoicedPayments() {
+  const { data, error } = await supabaseClient
+    .from('invoices')
+    .select('id,invoice_number,status,line_items')
+    .or('status.is.null,status.neq.annulee');
+  if (error) {
+    console.error('[gerance] lecture des factures:', error.message);
+    return null;
+  }
+  const ids = new Map();
+  (data || []).forEach(inv => (inv.line_items || []).forEach(it => {
+    if (it && it.type === 'gerance' && Array.isArray(it.payment_ids)) {
+      it.payment_ids.forEach(id => ids.set(String(id), inv.invoice_number));
+    }
+  }));
+  return ids;
+}
+
+/* <input type="month"> parle en « 2026-06 » ; les périodes en « 2026-06-01 ». */
+const monthToPeriod = (v) => (/^\d{4}-\d{2}$/.test(v || '') ? v + '-01' : null);
+
+async function showGeranceInvoice(landlordId, buildingId = null) {
+  UI.showLoading();
+  const [properties, clients, leases, payments, invoiced] = await Promise.all([
+    getAll('properties'), getAll('clients'), getAll('leases'), getAll('payments'),
+    geranceInvoicedPayments()
+  ]);
+
+  const prop = clients.find(c => String(c.id) === String(landlordId));
+  const immeubles = properties
+    .filter(p => p.type === 'building' && String(p.landlord_id) === String(landlordId))
+    .sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+
+  if (!prop || !immeubles.length) {
+    mainContent.innerHTML = `<h2>Facturer la gérance</h2>
+      <div class="empty-state"><p><strong>Aucun immeuble rattaché à ce propriétaire.</strong></p>
+      <p>Le propriétaire se renseigne sur la fiche de l'immeuble.</p></div>
+      <button onclick="showLandlords()" class="btn btn-outline">Retour au portefeuille</button>`;
+    return;
+  }
+
+  /* Par défaut, les six derniers mois révolus : c'est la cadence prévue. */
+  const auj = new Date().toISOString().slice(0, 7) + '-01';
+  const defTo = addMonths(auj, -1), defFrom = addMonths(auj, -6);
+  const choisis = new Set(buildingId ? [String(buildingId)] : immeubles.map(i => String(i.id)));
+
+  mainContent.innerHTML = `
+    <h2>Facturer la gérance</h2>
+    <p class="item-meta">${escHtml(prop.name)}${prop.phone ? ' · ' + escHtml(prop.phone) : ''}
+      — commission sur les loyers <strong>encaissés</strong> de la période.</p>
+    ${invoiced === null ? `<div class="alert-match"><p><strong>Les factures existantes n'ont pas pu être lues.</strong>
+      Impossible de vérifier qu'un loyer n'a pas déjà été facturé : relis la période avant d'émettre.</p></div>` : ''}
+    <form id="gi-form">
+      <div class="form-group">
+        <label>Immeubles :</label>
+        ${immeubles.map(im => `<label class="check-line" style="font-weight:normal">
+          <input type="checkbox" class="gi-building" value="${escAttr(im.id)}" ${choisis.has(String(im.id)) ? 'checked' : ''}>
+          ${escHtml(im.title)}${im.district ? ' — ' + escHtml(im.district) : ''}
+        </label>`).join('')}
+      </div>
+      <div class="form-group">
+        <label for="gi-from">Du mois de :</label>
+        <input type="month" id="gi-from" value="${defFrom.slice(0, 7)}" required>
+      </div>
+      <div class="form-group">
+        <label for="gi-to">Au mois de (inclus) :</label>
+        <input type="month" id="gi-to" value="${defTo.slice(0, 7)}" required>
+      </div>
+    </form>
+    <div id="gi-preview"></div>
+    <div class="toolbar">
+      <button id="gi-go" type="button" class="btn btn-primary">Préparer la facture</button>
+      <button onclick="showLandlords()" type="button" class="btn btn-outline">Retour au portefeuille</button>
+    </div>
+  `;
+
+  let calcul = null, from = null, to = null;
+
+  const rafraichir = () => {
+    from = monthToPeriod(document.getElementById('gi-from').value);
+    to = monthToPeriod(document.getElementById('gi-to').value);
+    const ids = [...document.querySelectorAll('.gi-building:checked')].map(c => c.value);
+    const zone = document.getElementById('gi-preview');
+
+    if (!from || !to || from > to) {
+      calcul = null;
+      zone.innerHTML = '<p class="item-meta"><strong>Le mois de début doit précéder le mois de fin.</strong></p>';
+      return;
+    }
+    calcul = geranceInvoiceData({
+      landlordId, buildingIds: ids, from, to,
+      properties, leases, payments, clients, invoiced: invoiced || new Set()
+    });
+    const a = calcul.alertes;
+
+    zone.innerHTML = `
+      ${calcul.groups.map(g => `
+        <h3>${escHtml(g.title)}${g.district ? ' — ' + escHtml(g.district) : ''}</h3>
+        <div class="list">
+          ${g.lignes.length ? g.lignes.map(l => `<div class="list-item">
+            <div><strong>${escHtml(l.label)}</strong>
+              <div class="item-meta">${escHtml(l.detail1)}</div>
+              <div class="item-meta">${escHtml(l.detail2)}</div>
+            </div>
+            <div class="item-meta" style="text-align:right">
+              ${formatMoney(l.base)} FCFA × ${escHtml(l.rate)} %<br>
+              <strong>${formatMoney(l.amount)} FCFA</strong>
+            </div>
+          </div>`).join('') : '<p class="item-meta">Aucun loyer encaissé à facturer sur cette période.</p>'}
+        </div>
+        <p class="item-meta" style="text-align:right">Sous-total : <strong>${formatMoney(g.total)} FCFA</strong></p>
+      `).join('')}
+      <div class="card"><h3>Total de la commission</h3><p class="metric">${formatMoney(calcul.total)}</p><small>FCFA · ${escHtml(periodLabel(from))} → ${escHtml(periodLabel(to))}</small></div>
+      ${a.sansTaux.length ? `<div class="alert-match"><p><strong>${a.sansTaux.length} bail/baux sans taux de commission</strong> — leur ligne vaut 0 :</p>
+        <p class="item-meta">${a.sansTaux.map(x => escHtml(x.immeuble + ' · ' + x.logement)).join('<br>')}</p>
+        <p class="item-meta">Le taux se corrige sur le bail (Gérance → Ouvrir → crayon).</p></div>` : ''}
+      ${a.nonEncaisses.length ? `<div class="alert-match"><p><strong>${a.nonEncaisses.length} loyer(s) de la période non encaissé(s)</strong> — non facturés. Ils seront proposés sur une prochaine facture une fois marqués payés :</p>
+        <p class="item-meta">${a.nonEncaisses.map(x => escHtml(x.immeuble + ' · ' + x.logement + ' · ' + periodLabel(x.period) + ' · ' + formatMoney(x.amount) + ' FCFA')).join('<br>')}</p></div>` : ''}
+      ${a.dejaFactures ? `<p class="item-meta">${a.dejaFactures} loyer(s) de la période déjà porté(s) par une facture précédente : écartés.</p>` : ''}
+    `;
+  };
+
+  document.getElementById('gi-form').addEventListener('change', rafraichir);
+  document.getElementById('gi-form').addEventListener('input', rafraichir);
+  rafraichir();
+
+  document.getElementById('gi-go').addEventListener('click', async () => {
+    if (!calcul) { UI.toast('Période invalide', 'error'); return; }
+    const groupes = calcul.groups.filter(g => g.lignes.length);
+    if (!groupes.length || calcul.total <= 0) {
+      UI.toast('Rien à facturer : aucun loyer encaissé avec un taux sur cette période', 'error');
+      return;
+    }
+    if (calcul.alertes.sansTaux.length) {
+      const ok = await UI.confirm(calcul.alertes.sansTaux.length
+        + ' logement(s) sans taux figureront à 0 FCFA. Préparer quand même ?', 'Préparer la facture');
+      if (!ok) return;
+    }
+    const brouillon = {
+      version: 1,
+      prepared_at: new Date().toISOString(),
+      landlord: {
+        id: prop.id, name: prop.name || '', phone: prop.phone || '', email: prop.email || '',
+        address: prop.address || '', district: prop.district || ''
+      },
+      from: from, to: to,
+      groups: groupes.map(g => ({ id: g.id, title: g.title, district: g.district, lignes: g.lignes }))
+    };
+    try {
+      localStorage.setItem(GERANCE_DRAFT_KEY, JSON.stringify(brouillon));
+    } catch (e) {
+      UI.toast("Le navigateur refuse d'enregistrer le brouillon (mode privé ?)", 'error');
+      return;
+    }
+    window.location.href = 'facture.html?gerance=1';
+  });
 }
 
 
