@@ -6336,6 +6336,12 @@ function periodLabel(period) {
   return (MOIS_FR[m] || '?') + ' ' + p[0];
 }
 
+/* « d'août 2026 », « de juillet 2026 » : août, avril et octobre élident. */
+function dePeriod(period) {
+  const l = periodLabel(period);
+  return (/^[aeiouy]/i.test(l) ? 'd\'' : 'de ') + l;
+}
+
 /* Le premier du mois, en texte, sans passer par Date : un décalage de fuseau
    suffirait à faire reculer la période d'un mois dans l'hémisphère ouest. */
 function firstOfMonth(annee, mois) {
@@ -6560,7 +6566,10 @@ async function showLeaseDetail(id) {
             <div class="item-meta">${formatMoney(p.amount)} FCFA · dû le ${formatDate(p.payment_date)}</div>
           </div>
           <div>
-            ${etat !== 'paid' ? `<button onclick="markRentPaid(${Number(p.id)}, ${Number(l.id)})" class="btn btn-outline">Marquer payé</button>` : ''}
+            ${etat !== 'paid'
+              ? `<button onclick="markRentPaid(${Number(p.id)}, ${Number(l.id)})" class="btn btn-outline">Marquer payé</button>
+                 <button onclick="deleteRentDue(${Number(p.id)}, ${Number(l.id)})" class="ghost-btn" title="Supprimer cette échéance créée par erreur">Supprimer</button>`
+              : `<button onclick="unmarkRentPaid(${Number(p.id)}, ${Number(l.id)})" class="ghost-btn" title="Le loyer redevient à percevoir">Annuler le paiement</button>`}
             ${etat === 'late' && loc && loc.phone ? `<button onclick="relanceRent(${Number(p.id)}, ${Number(l.id)})" class="edit-btn" title="Relancer par WhatsApp">${ICON_WHATSAPP}</button>` : ''}
           </div>
         </div>`;
@@ -6629,7 +6638,7 @@ async function generateSchedule(leaseId) {
     }
 
     const continuer = await UI.confirm(
-      aCreer.length + ' échéance(s) vont être créées, de ' + periodLabel(aCreer[0].period)
+      aCreer.length + ' échéance(s) vont être créées, ' + dePeriod(aCreer[0].period)
       + ' à ' + periodLabel(aCreer[aCreer.length - 1].period) + '.',
       'Générer les loyers'
     );
@@ -6641,6 +6650,93 @@ async function generateSchedule(leaseId) {
     showLeaseDetail(leaseId);
   } catch (e) {
     console.error('[gerance] generateSchedule:', e);
+    UI.handleError(e);
+  }
+}
+
+/* ─────────────── CORRIGER UNE ÉCHÉANCE ───────────────
+
+   Demandé le 27/11/2026 : « Marquer payé » n'avait pas de retour arrière, et
+   une date de bail saisie à l'envers (10/02 lu comme le 2 octobre par un
+   navigateur réglé en anglais) avait généré des loyers sur les mauvais mois,
+   sans moyen de les retirer.
+
+   Deux gardes, parce qu'un loyer peut déjà figurer sur une facture de
+   gérance (payment_ids) :
+     · annuler l'encaissement d'un loyer facturé demande confirmation — la
+       commission resterait facturée sur de l'argent non reçu ;
+     · supprimer n'est possible que pour une échéance NON payée, et la
+       condition est posée sur la requête elle-même, pas seulement à l'écran. */
+
+async function unmarkRentPaid(paymentId, leaseId) {
+  try {
+    const [leases, payments, factures] = await Promise.all([
+      getAll('leases'), getAll('payments'), geranceInvoicedPayments()
+    ]);
+    const p = payments.find(x => String(x.id) === String(paymentId));
+    const l = leases.find(x => String(x.id) === String(leaseId));
+    if (!p || !l) throw new Error('Échéance introuvable');
+
+    const facture = factures && factures.get(String(p.id));
+    const message = 'Annuler l\'encaissement du loyer ' + dePeriod(p.period)
+      + ' ? Il redeviendra à percevoir.'
+      + (facture ? ' Attention : ce loyer est porté par la facture ' + facture
+                   + '. La commission y resterait facturée — annule ou corrige cette facture.' : '');
+    /* Le 2e argument de UI.confirm est un objet d'options : une chaîne y
+       serait ignorée en silence. */
+    if (!(await UI.confirm(message, {
+      title: 'Annuler le paiement', confirmLabel: 'Annuler le paiement',
+      cancelLabel: 'Garder', danger: !!facture
+    }))) return;
+
+    /* L'encaissement avait remplacé la date d'exigibilité par celle du jour :
+       on remet l'échéance prévue au bail, sinon le loyer annulé paraîtrait
+       dû le jour où il a été (faussement) encaissé. */
+    const echeance = String(p.period).slice(0, 8) + String(l.payment_day || 5).padStart(2, '0');
+    const { data, error } = await supabaseClient
+      .from('payments')
+      .update({ status: 'pending', payment_date: echeance })
+      .eq('id', paymentId)
+      .select();
+    if (error) throw error;
+    /* Zéro ligne modifiée ne lève aucune erreur côté PostgREST : sans ce
+       contrôle, l'écran annoncerait une annulation qui n'a pas eu lieu. */
+    if (!data || !data.length) throw new Error('Aucune échéance modifiée');
+    UI.toast('Paiement annulé — loyer ' + dePeriod(p.period) + ' à percevoir', 'success');
+    showLeaseDetail(leaseId);
+  } catch (e) {
+    console.error('[gerance] unmarkRentPaid:', e);
+    UI.handleError(e);
+  }
+}
+
+async function deleteRentDue(paymentId, leaseId) {
+  try {
+    const payments = await getAll('payments');
+    const p = payments.find(x => String(x.id) === String(paymentId));
+    if (!p) throw new Error('Échéance introuvable');
+    if (p.status === 'paid') {
+      UI.toast('Ce loyer est payé : annule d\'abord le paiement', 'error');
+      return;
+    }
+    const ok = await UI.confirm('Supprimer l\'échéance ' + dePeriod(p.period) + ' ('
+      + formatMoney(p.amount) + ' FCFA) ? À réserver à une échéance créée par erreur. '
+      + 'Elle pourra être recréée par « Générer les prochains loyers ».',
+      { title: 'Supprimer l\'échéance', confirmLabel: 'Supprimer', danger: true });
+    if (!ok) return;
+
+    const { data, error } = await supabaseClient
+      .from('payments')
+      .delete()
+      .eq('id', paymentId)
+      .neq('status', 'paid')
+      .select();
+    if (error) throw error;
+    if (!data || !data.length) throw new Error('Rien supprimé : l\'échéance a peut-être été payée entre-temps');
+    UI.toast('Échéance ' + dePeriod(p.period) + ' supprimée', 'success');
+    showLeaseDetail(leaseId);
+  } catch (e) {
+    console.error('[gerance] deleteRentDue:', e);
     UI.handleError(e);
   }
 }
@@ -6675,7 +6771,7 @@ async function relanceRent(paymentId, leaseId) {
   if (!loc || !loc.phone) { UI.toast('Pas de téléphone pour ce locataire', 'error'); return; }
 
   const message = 'Bonjour ' + (loc.name || '') + ', '
-    + 'le loyer de ' + periodLabel(p.period)
+    + 'le loyer ' + dePeriod(p.period)
     + (bien && bien.title ? ' pour ' + bien.title : '')
     + ' (' + formatMoney(p.amount) + ' FCFA) était dû le ' + formatDate(p.payment_date) + '. '
     + 'Merci de régulariser dès que possible. SE LOGER CM.';
@@ -6729,6 +6825,35 @@ async function editLease(id) {
   if (l) showLeaseForm(l);
 }
 
+/* « 10 février 2026 » à partir de « 2026-02-10 ».
+ *
+ * Le champ <input type="date"> s'affiche dans la langue du NAVIGATEUR, pas
+ * dans celle de la page : réglé en anglais, il se lit mois/jour/année. Le
+ * 27/11/2026, « 10/02/2026 » y a été compris comme le 2 octobre, et le bail
+ * a généré ses loyers sur les mauvais mois. La date écrite en toutes lettres
+ * sous le champ rend l'inversion visible avant d'enregistrer. */
+function dateEnLettres(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if (!m) return '';
+  const mois = MOIS_FR[Number(m[2]) - 1];
+  if (!mois) return '';
+  const j = Number(m[3]);
+  return (j === 1 ? '1er' : String(j)) + ' ' + mois + ' ' + m[1];
+}
+
+function attachDateEcho(inputId, echoId) {
+  const input = document.getElementById(inputId);
+  const echo = document.getElementById(echoId);
+  if (!input || !echo) return;
+  const maj = () => {
+    const t = dateEnLettres(input.value);
+    echo.innerHTML = t ? 'Soit le <strong>' + escHtml(t) + '</strong>' : '';
+  };
+  input.addEventListener('input', maj);
+  input.addEventListener('change', maj);
+  maj();
+}
+
 function showLeaseForm(lease = null, draft = null, back = null) {
   const v = lease || draft || {};
   const editing = !!lease;
@@ -6751,6 +6876,7 @@ function showLeaseForm(lease = null, draft = null, back = null) {
       <div class="form-group">
         <label for="lease-start">Début du bail :</label>
         <input type="date" id="lease-start" value="${escAttr(v.start_date || new Date().toISOString().split('T')[0])}" required>
+        <small class="item-meta" id="lease-start-echo"></small>
       </div>
       <div class="form-group">
         <label for="lease-duration">Durée (mois) :</label>
@@ -6795,6 +6921,7 @@ function showLeaseForm(lease = null, draft = null, back = null) {
     </form>
   `;
 
+  attachDateEcho('lease-start', 'lease-start-echo');
   populateSelect('lease-property', 'properties', 'title', v.property_id);
   populateSelect('lease-tenant', 'clients', 'name', v.tenant_id);
   populateSelect('lease-landlord', 'clients', 'name', v.landlord_id);
@@ -7788,7 +7915,8 @@ async function showGeranceInvoice(landlordId, buildingId = null) {
     }
     if (calcul.alertes.sansTaux.length) {
       const ok = await UI.confirm(calcul.alertes.sansTaux.length
-        + ' logement(s) sans taux figureront à 0 FCFA. Préparer quand même ?', 'Préparer la facture');
+        + ' logement(s) sans taux figureront à 0 FCFA. Préparer quand même ?',
+        { title: 'Préparer la facture', confirmLabel: 'Préparer' });
       if (!ok) return;
     }
     const brouillon = {

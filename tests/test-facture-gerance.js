@@ -153,6 +153,38 @@ function run() {
   ok('pas de flèche → dans ce qui part au PDF (glyphe absent des polices jsPDF)',
      !/'\s*→\s*'/.test(script));
 
+  /* ── Corriger une échéance, saisir une date sans inversion ── */
+  const dates = new Function([
+    grab(/const MOIS_FR = \[[\s\S]*?\];/, 'MOIS_FR'),
+    grab(/function dateEnLettres[\s\S]*?\n}/, 'dateEnLettres')
+  ].join('\n') + '\nreturn dateEnLettres;')();
+  eq('date en lettres : le cas du bail 3', dates('2026-02-10'), '10 février 2026');
+  eq('date en lettres : l’inversion se voit', dates('2026-10-02'), '2 octobre 2026');
+  eq('date en lettres : premier du mois', dates('2026-08-01'), '1er août 2026');
+  eq('date en lettres : vide si invalide', dates(''), '');
+
+  const de = new Function([
+    grab(/const MOIS_FR = \[[\s\S]*?\];/, 'MOIS_FR'),
+    grab(/function periodLabel[\s\S]*?\n}/, 'periodLabel'),
+    grab(/function dePeriod[\s\S]*?\n}/, 'dePeriod')
+  ].join('\n') + '\nreturn dePeriod;')();
+  eq('élision : août', de('2026-08-01'), 'd\'août 2026');
+  eq('pas d’élision : juillet', de('2026-07-01'), 'de juillet 2026');
+
+  const app = codeOnly(src);
+  const corps = (nom) => (app.match(new RegExp('async function ' + nom + '[\\s\\S]*?\\n}')) || [''])[0];
+  const annuler = corps('unmarkRentPaid'), supprimer = corps('deleteRentDue');
+  ok('« Annuler le paiement » repasse le loyer en pending', /status:\s*'pending'/.test(annuler));
+  ok('« Annuler le paiement » prévient si le loyer est sur une facture de gérance',
+     /geranceInvoicedPayments\(\)/.test(annuler));
+  ok('« Annuler le paiement » vérifie qu’une ligne a bien été modifiée', /!data\.length/.test(annuler));
+  ok('« Supprimer » ne peut pas effacer un loyer payé, même si l’écran se trompe',
+     /\.delete\(\)[\s\S]*?\.neq\(\s*'status'\s*,\s*'paid'\s*\)/.test(supprimer));
+  ok('les deux boutons sont proposés sur la fiche du bail',
+     /onclick="unmarkRentPaid\(/.test(src) && /onclick="deleteRentDue\(/.test(src));
+  ok('aucun UI.confirm ne reçoit une chaîne en 2e argument (ce sont des options)',
+     ![annuler, supprimer, corps('showGeranceInvoice')].some(c => /UI\.confirm\([^;]*?,\s*'[^']*'\s*\)/.test(c)));
+
   return { title: 'Facture de gérance', checks };
 }
 
