@@ -7560,7 +7560,11 @@ function geranceInvoiceData(o) {
   const parClient = new Map(clients.map(c => [String(c.id), c]));
 
   const groups = [];
-  const alertes = { sansTaux: [], nonEncaisses: [], dejaFactures: 0 };
+  /* sansEcheance : baux en cours qui n'ont AUCUN loyer sur la période —
+     échéances jamais générées. Cas réel du 27/11/2026 : 4 baux sur 5 des
+     immeubles Makepe et Denver étaient dans ce cas, et l'aperçu les taisait.
+     La facture paraissait incomplète sans dire pourquoi. */
+  const alertes = { sansTaux: [], nonEncaisses: [], dejaFactures: 0, sansEcheance: [] };
 
   (o.buildingIds || []).forEach(bid => {
     const im = parBien.get(String(bid));
@@ -7592,6 +7596,13 @@ function geranceInvoiceData(o) {
 
         const loc = parClient.get(String(l.tenant_id));
         const nomLogement = [floorLabel(u.floor), u.unit_label].filter(Boolean).join(' — ') || u.title;
+
+        if (!ech.length && l.status === 'active') {
+          alertes.sansEcheance.push({
+            logement: nomLogement, immeuble: im.title, lease_id: l.id,
+            locataire: (loc && loc.name) || ''
+          });
+        }
 
         ech.filter(p => p.status !== 'paid').forEach(p => alertes.nonEncaisses.push({
           logement: nomLogement, immeuble: im.title,
@@ -7747,6 +7758,13 @@ async function showGeranceInvoice(landlordId, buildingId = null) {
         </div>
         <p class="item-meta" style="text-align:right">Sous-total : <strong>${formatMoney(g.total)} FCFA</strong></p>
       `).join('')}
+      ${a.sansEcheance.length ? `<div class="alert-match"><p><strong>${a.sansEcheance.length} bail/baux en cours sans aucun loyer sur la période</strong> — échéances jamais générées, donc rien à facturer.</p>
+        <p class="item-meta">Ouvre le bail, clique « Générer les prochains loyers », puis « Marquer payé » sur les mois encaissés. Reviens ensuite ici.</p>
+        <div class="list">${a.sansEcheance.map(x => `<div class="list-item">
+          <div><strong>${escHtml(x.immeuble + ' · ' + x.logement)}</strong>
+            <div class="item-meta">${escHtml(x.locataire || 'Locataire non renseigné')}</div></div>
+          <div><button onclick="showLeaseDetail(${Number(x.lease_id)})" class="btn btn-outline">Ouvrir le bail</button></div>
+        </div>`).join('')}</div></div>` : ''}
       <div class="card"><h3>Total de la commission</h3><p class="metric">${formatMoney(calcul.total)}</p><small>FCFA · ${escHtml(periodLabel(from))} → ${escHtml(periodLabel(to))}</small></div>
       ${a.sansTaux.length ? `<div class="alert-match"><p><strong>${a.sansTaux.length} bail/baux sans taux de commission</strong> — leur ligne vaut 0 :</p>
         <p class="item-meta">${a.sansTaux.map(x => escHtml(x.immeuble + ' · ' + x.logement)).join('<br>')}</p>

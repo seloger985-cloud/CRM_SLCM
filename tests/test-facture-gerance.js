@@ -58,13 +58,16 @@ function run() {
     { id: 11, parent_id: 1, floor: 1, unit_label: 'App 2', landlord_id: PROPRIO },
     { id: 10, parent_id: 1, floor: 0, unit_label: 'App 1', landlord_id: PROPRIO },
     { id: 12, parent_id: 1, floor: 1, unit_label: 'App 3', landlord_id: AUTRE },   // indivision
-    { id: 13, parent_id: 2, floor: 0, unit_label: 'Boutique', landlord_id: null }  // hérite de l'immeuble
+    { id: 13, parent_id: 2, floor: 0, unit_label: 'Boutique', landlord_id: null }, // hérite de l'immeuble
+    { id: 14, parent_id: 2, floor: 1, unit_label: 'App 2', landlord_id: PROPRIO }  // bail sans échéances
   ];
   const leases = [
     { id: 100, property_id: 10, tenant_id: 20, commission_rate: 10 },
     { id: 101, property_id: 11, tenant_id: 21, commission_rate: 8 },
     { id: 102, property_id: 12, tenant_id: 22, commission_rate: 10 },
-    { id: 103, property_id: 13, tenant_id: 23, commission_rate: 0 }
+    { id: 103, property_id: 13, tenant_id: 23, commission_rate: 0 },
+    /* Cas réel du 27/11/2026 (Denver) : bail en cours, loyers jamais générés. */
+    { id: 104, property_id: 14, tenant_id: 22, commission_rate: 3, status: 'active' }
   ];
   const pay = (id, lease, period, amount, status, kind) =>
     ({ id, lease_id: lease, period, amount, status, kind: kind === undefined ? 'rent' : kind });
@@ -112,6 +115,9 @@ function run() {
   eq('alerte : un bail sans taux', r.alertes.sansTaux.length, 1);
   eq('alerte : un loyer de la période non encaissé', r.alertes.nonEncaisses.length, 1);
   eq('alerte : un loyer déjà facturé écarté', r.alertes.dejaFactures, 1);
+  eq('alerte : le bail en cours sans aucune échéance est signalé, pas tu',
+     r.alertes.sansEcheance.map(x => x.lease_id).join(','), '104');
+  eq('et il n’ajoute pas de ligne à zéro', denver.lignes.length, 1);
 
   const autre = geranceInvoiceData({
     landlordId: AUTRE, buildingIds: [1], from: '2026-06-01', to: '2026-08-01',
