@@ -36,6 +36,7 @@ Tant que ces politiques ne vivent que dans le tableau de bord Supabase :
 | `25_stats_precision.sql` | **Migration** — intervalle de confiance à 95 % de la médiane (méthode des rangs, `rang_ic_mediane`), `precision_mediane`, et `niveau` : `fiable` (n ≥ 10 et ± 30 %), `indicatif` (n ≥ 8 et ± 30 %), `insuffisant`. Le seuil passe de 15 à 10. Remplace `stats_quartiers_rafraichir()`. Dépend de `24`. |
 | `26_stats_export.sql` | **Migration** — `stats_quartiers_export()` : l'objet JSON public de « Trouver mon quartier » (agrégats arrondis, aucun minimum, aucune annonce), appelé par `tools/export-quartiers.js` du dépôt du site avec la clé service_role. Interdit à anon. Dépend de `25`. |
 | `27_quartiers_coordonnees.sql` | **Données** — coordonnées OpenStreetMap des quartiers publiés : quatre manquantes (Yassa, Japoma, Lendi, Bonadiwoto), deux fausses (Logpom, Kotto), cinq recalées. Ne remplace que les anciennes valeurs. Dépend de `22`. |
+| `28_documents_baux.sql` | **Migration** — compartiment de stockage PRIVÉ `baux-documents` (15 Mo, PDF et images) et table `lease_documents` (état des lieux d'entrée / de sortie, contrat, autre ; un fichier par ligne, rattaché au bail ; `content` garde les réponses d'un état des lieux saisi dans le CRM). **À jouer AVANT d'utiliser** la section « Documents » de la fiche d'un bail : sans elle, la section l'annonce. Dépend de `09`. Contrôle attendu : `manquant` vide, `5`. |
 
 ## Mettre à jour après un changement de schéma
 

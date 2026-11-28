@@ -6018,6 +6018,8 @@ const TABLE_COLS = {
   payments:   'id,client_id,property_id,amount,status,payment_date,notes,created_at,lease_id,period,kind,last_reminder_at',
   leases:     'id,property_id,tenant_id,landlord_id,start_date,duration_months,rent_amount,payment_day,caution_months,avance_months,commission_rate,status,notes,created_at',
   incidents:  'id,property_id,lease_id,reported_at,reported_by,title,description,urgency,status,cost,resolved_at,resolution,created_at',
+  /* sql/28 : les fichiers rangés sur un bail (état des lieux, contrat). */
+  lease_documents: 'id,lease_id,kind,doc_date,file_path,file_name,mime_type,size_bytes,notes,created_at',
   demands:    'id,client_id,label,rent_sale,wanted_types,wanted_districts,budget,budget_min,min_bedrooms,wants_furnished,active,notes,created_at'
 };
 
@@ -6550,6 +6552,9 @@ async function showLeaseDetail(id) {
       ${l.notes ? `<div class="list-item"><div>Notes</div><div class="item-meta">${escHtml(l.notes)}</div></div>` : ''}
     </div>
 
+    <h3>Documents</h3>
+    <div id="lease-docs" data-lease="${Number(l.id)}"><p class="item-meta">Chargement…</p></div>
+
     <h3>Échéances</h3>
     <div class="toolbar">
       <button onclick="generateSchedule(${Number(l.id)})" class="btn btn-primary">Générer les prochains loyers</button>
@@ -6584,6 +6589,220 @@ async function showLeaseDetail(id) {
 
     <button onclick="showLeases()" class="btn btn-outline">Retour aux baux</button>
   `;
+  renderLeaseDocs(l.id);
+}
+
+/* ─────────────── DOCUMENTS D'UN BAIL (sql/28) ───────────────
+
+   Demandé le 28/11/2026 : l'état des lieux se signe sur papier en deux
+   exemplaires ; le locataire garde le sien, l'agence photographie ou scanne
+   le sien et le range ICI, sur le bail — donc sur le dossier du locataire.
+
+   Le compartiment est PRIVÉ (nom, téléphone, CNI du locataire) : un fichier
+   ne s'ouvre qu'avec un lien signé de 5 minutes. Plusieurs fichiers d'un
+   coup : les deux pages photographiées font un seul geste. */
+
+const DOCS_BUCKET = 'baux-documents';
+const DOC_KIND_FR = {
+  etat_lieux_entree: "État des lieux d'entrée",
+  etat_lieux_sortie: 'État des lieux de sortie',
+  contrat: 'Contrat de bail',
+  autre: 'Autre document'
+};
+const DOC_MAX_BYTES = 15 * 1024 * 1024;   // = file_size_limit de sql/28
+
+/* « EDL entrée.jpg » → « EDL-entree.jpg » : le stockage refuse certains
+   caractères dans un chemin, et un nom de photo de téléphone en contient. */
+function docSafeName(nom) {
+  const s = String(nom || 'document')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  return (s || 'document').slice(-80);
+}
+
+function docSize(n) {
+  const v = Number(n) || 0;
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1).replace('.', ',') + ' Mo';
+  return Math.max(1, Math.round(v / 1024)) + ' Ko';
+}
+
+async function renderLeaseDocs(leaseId) {
+  const zone = document.getElementById('lease-docs');
+  if (!zone) return;
+
+  const { data, error } = await supabaseClient
+    .from('lease_documents').select(TABLE_COLS.lease_documents)
+    .eq('lease_id', leaseId).order('doc_date', { ascending: false });
+
+  /* La fiche a pu être quittée pendant la lecture. */
+  if (!zone.isConnected) return;
+
+  if (error) {
+    console.error('[documents] lecture:', error.message);
+    zone.innerHTML = `<div class="alert-match"><p><strong>Les documents ne sont pas disponibles.</strong>
+      La migration <code>sql/28_documents_baux.sql</code> n'a sans doute pas été jouée dans Supabase.</p></div>`;
+    return;
+  }
+
+  const docs = data || [];
+  const today = new Date().toISOString().slice(0, 10);
+  zone.innerHTML = `
+    <div class="toolbar">
+      <button onclick="showEtatDesLieux(${Number(leaseId)})" class="btn btn-primary">Faire l'état des lieux</button>
+    </div>
+    <div class="list">
+      ${docs.length ? docs.map(d => `<div class="list-item">
+        <div>
+          <strong>${escHtml(DOC_KIND_FR[d.kind] || d.kind)}</strong>
+          <div class="item-meta">${formatDate(d.doc_date)} · ${escHtml(d.file_name || '')} · ${docSize(d.size_bytes)}</div>
+          ${d.notes ? `<div class="item-meta">${escHtml(d.notes)}</div>` : ''}
+        </div>
+        <div>
+          <button onclick="openLeaseDoc(${Number(d.id)})" class="btn btn-outline">Ouvrir</button>
+          <button onclick="deleteLeaseDoc(${Number(d.id)}, ${Number(leaseId)})" class="ghost-btn">Supprimer</button>
+        </div>
+      </div>`).join('') : '<p class="item-meta">Aucun document rangé sur ce bail.</p>'}
+    </div>
+    <form id="doc-form" class="card" style="margin-top:8px">
+      <div class="form-group">
+        <label for="doc-kind">Type :</label>
+        <select id="doc-kind">
+          ${Object.keys(DOC_KIND_FR).map(k => `<option value="${k}">${escHtml(DOC_KIND_FR[k])}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="doc-date">Date du document :</label>
+        <input type="date" id="doc-date" value="${today}">
+        <small class="item-meta" id="doc-date-echo"></small>
+      </div>
+      <div class="form-group">
+        <label for="doc-files">Fichier(s) — PDF ou photos :</label>
+        <input type="file" id="doc-files" accept="application/pdf,image/*" multiple required>
+        <small class="item-meta">Sur le téléphone, l'appareil photo est proposé. Une photo par page ; 15 Mo maximum par fichier.</small>
+      </div>
+      <div class="form-group">
+        <label for="doc-notes">Note (facultatif) :</label>
+        <input type="text" id="doc-notes" placeholder="Ex. : signé par les deux parties, 2 pages">
+      </div>
+      <button type="submit" id="doc-submit" class="btn btn-primary">Ranger sur le bail</button>
+    </form>
+  `;
+  attachDateEcho('doc-date', 'doc-date-echo');
+  document.getElementById('doc-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    uploadLeaseDocs(leaseId);
+  });
+}
+
+/* Range UN fichier sur le bail : envoi dans le stockage, puis la fiche.
+   Partagée par le dépôt manuel et par le formulaire d'état des lieux
+   (etat-des-lieux.js), pour qu'une seule fonction tienne la règle « pas de
+   fichier orphelin ». `meta` : { kind, docDate, notes, content }. */
+async function storeLeaseFile(leaseId, fichier, meta, rang) {
+  const m = meta || {};
+  const chemin = 'bail-' + Number(leaseId) + '/' + Date.now() + '-' + (rang || 0) + '-' + docSafeName(fichier.name);
+
+  const { error: eu } = await supabaseClient.storage.from(DOCS_BUCKET)
+    .upload(chemin, fichier, { contentType: fichier.type || 'application/octet-stream', upsert: false });
+  if (eu) throw eu;
+
+  const ligne = {
+    lease_id: leaseId, kind: m.kind || 'autre', doc_date: m.docDate || null, file_path: chemin,
+    file_name: fichier.name, mime_type: fichier.type || null, size_bytes: fichier.size, notes: m.notes || null
+  };
+  if (m.content) ligne.content = m.content;
+  const { data, error: ei } = await supabaseClient.from('lease_documents').insert([ligne]).select().single();
+  if (ei) {
+    /* Le fichier est envoyé mais la fiche refusée : on le retire, sinon il
+       resterait dans le stockage sans que le CRM le montre jamais. */
+    await supabaseClient.storage.from(DOCS_BUCKET).remove([chemin]);
+    throw ei;
+  }
+  return data;
+}
+
+async function uploadLeaseDocs(leaseId) {
+  const input = document.getElementById('doc-files');
+  const fichiers = [...(input.files || [])];
+  if (!fichiers.length) { UI.toast('Choisis au moins un fichier', 'error'); return; }
+  const tropGros = fichiers.filter(f => f.size > DOC_MAX_BYTES);
+  if (tropGros.length) {
+    UI.toast(tropGros.map(f => f.name).join(', ') + ' : plus de 15 Mo', 'error');
+    return;
+  }
+
+  const kind = document.getElementById('doc-kind').value;
+  const docDate = document.getElementById('doc-date').value || null;
+  const notes = document.getElementById('doc-notes').value.trim() || null;
+  const bouton = document.getElementById('doc-submit');
+  bouton.disabled = true;
+
+  let ranges = 0;
+  try {
+    for (let i = 0; i < fichiers.length; i++) {
+      const f = fichiers[i];
+      bouton.textContent = 'Envoi ' + (i + 1) + '/' + fichiers.length + '…';
+      await storeLeaseFile(leaseId, f, { kind: kind, docDate: docDate, notes: notes }, i);
+      ranges++;
+    }
+    UI.toast(ranges + ' document(s) rangé(s) sur le bail', 'success');
+  } catch (e) {
+    console.error('[documents] envoi:', e);
+    const msg = String((e && e.message) || e);
+    if (/bucket not found/i.test(msg)) {
+      UI.toast('Stockage absent : joue sql/28_documents_baux.sql dans Supabase', 'error');
+    } else {
+      UI.toast((ranges ? ranges + ' rangé(s), puis échec : ' : 'Échec de l\'envoi : ') + msg, 'error');
+    }
+  } finally {
+    renderLeaseDocs(leaseId);
+  }
+}
+
+async function openLeaseDoc(docId) {
+  /* La fenêtre s'ouvre AVANT l'attente : ouverte après un `await`, elle
+     serait bloquée comme une fenêtre surgissante. */
+  const fenetre = window.open('', '_blank');
+  try {
+    const { data: d, error } = await supabaseClient
+      .from('lease_documents').select('file_path').eq('id', docId).single();
+    if (error) throw error;
+    const { data: lien, error: es } = await supabaseClient.storage.from(DOCS_BUCKET)
+      .createSignedUrl(d.file_path, 300);
+    if (es) throw es;
+    if (fenetre) fenetre.location.href = lien.signedUrl;
+    else window.location.href = lien.signedUrl;
+  } catch (e) {
+    if (fenetre) fenetre.close();
+    console.error('[documents] ouverture:', e);
+    UI.handleError(e);
+  }
+}
+
+async function deleteLeaseDoc(docId, leaseId) {
+  try {
+    const { data: d, error } = await supabaseClient
+      .from('lease_documents').select('id,kind,file_path,file_name').eq('id', docId).single();
+    if (error) throw error;
+    const ok = await UI.confirm('Supprimer « ' + (d.file_name || 'ce document') + ' » ('
+      + (DOC_KIND_FR[d.kind] || d.kind) + ') ? Le fichier est effacé définitivement.',
+      { title: 'Supprimer le document', confirmLabel: 'Supprimer', danger: true });
+    if (!ok) return;
+
+    /* Le fichier d'abord : si la fiche partait seule, le fichier resterait
+       orphelin et invisible. Dans l'autre sens, une fiche sans fichier se
+       voit (« Ouvrir » échoue) et se supprime. */
+    const { error: es } = await supabaseClient.storage.from(DOCS_BUCKET).remove([d.file_path]);
+    if (es) throw es;
+    const { error: ed } = await supabaseClient.from('lease_documents').delete().eq('id', docId);
+    if (ed) throw ed;
+    UI.toast('Document supprimé', 'success');
+  } catch (e) {
+    console.error('[documents] suppression:', e);
+    UI.handleError(e);
+  } finally {
+    renderLeaseDocs(leaseId);
+  }
 }
 
 /* ─────────────── GÉNÉRATION DES ÉCHÉANCES ───────────────

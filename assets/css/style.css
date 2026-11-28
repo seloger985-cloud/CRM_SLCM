@@ -1735,3 +1735,47 @@ input::placeholder, textarea::placeholder {
     scroll-behavior: auto !important;
   }
 }
+
+/* ── État des lieux (etat-des-lieux.js) ──
+   Rempli au téléphone, debout dans le logement : cibles d'appui larges,
+   une ligne = libellé, cinq boutons d'état, une observation. */
+/* Le style général des formulaires les encadre ; ici chaque section est déjà
+   une carte, un second cadre mangerait la largeur du téléphone. */
+form.edl { padding: 0; border: 0; background: transparent; box-shadow: none; max-width: none; }
+.edl .card { margin-bottom: var(--space-3, 12px); }
+.edl-chips { display: flex; gap: 8px; margin-bottom: 8px; }
+/* Invisibles, mais la règle générale `input { width: 100% }` leur donnait la
+   largeur de l'écran : la page débordait en largeur sur le téléphone. */
+.edl-chip, .edl-seg label { position: relative; }
+.edl-chip input, .edl-seg input { position: absolute; opacity: 0; pointer-events: none;
+                                  width: 1px; height: 1px; margin: 0; padding: 0; left: 0; top: 0; }
+.edl-chip span { display: inline-block; padding: 8px 18px; border: 1px solid var(--border-2);
+                 border-radius: 999px; cursor: pointer; font-weight: 600; }
+.edl-chip input:checked + span { background: var(--fg-0); color: var(--bg-0); border-color: var(--fg-0); }
+.edl-line, .edl-key { display: grid; grid-template-columns: minmax(120px, 1fr) auto minmax(140px, 1.4fr);
+                      gap: 6px 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border-1); }
+.edl-key { grid-template-columns: minmax(120px, 1fr) 70px minmax(140px, 1.4fr); }
+.edl-line:last-child, .edl-key:last-child { border-bottom: none; }
+.edl-label { font-size: 0.92rem; }
+.edl-seg { display: inline-flex; }
+.edl-seg label { position: relative; margin: 0; }
+.edl-seg span { display: inline-block; min-width: 38px; padding: 8px 0; text-align: center; cursor: pointer;
+                border: 1px solid var(--border-2); margin-left: -1px; font-weight: 600; font-size: 0.9rem;
+                background: var(--bg-0); }
+.edl-seg label:first-child span { border-radius: 6px 0 0 6px; margin-left: 0; }
+.edl-seg label:last-child span { border-radius: 0 6px 6px 0; }
+.edl-seg input:checked + span { background: var(--fg-0); color: var(--bg-0); border-color: var(--fg-0); }
+.edl-seg input:focus-visible + span, .edl-chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.edl input.edl-obs, .edl input.edl-nb { width: 100%; margin: 0; }
+.edl-sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* Fond blanc et trait noir quel que soit le thème : c'est ce qui part au PDF. */
+.edl-pad { display: block; width: 100%; height: 150px; margin: 8px 0; background: #fff;
+           border: 1px dashed var(--border-2); border-radius: 6px; touch-action: none; }
+.edl-actions { position: sticky; bottom: 0; background: var(--bg-0); padding: 10px 0; border-top: 1px solid var(--border-1); }
+@media (max-width: 640px) {
+  .edl-line { grid-template-columns: 1fr auto; }
+  .edl-line .edl-obs { grid-column: 1 / -1; }
+  .edl-key { grid-template-columns: 1fr 64px; }
+  .edl-key .edl-obs { grid-column: 1 / -1; }
+  .edl-sigs { grid-template-columns: 1fr; }
+}
