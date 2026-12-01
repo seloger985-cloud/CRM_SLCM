@@ -5099,9 +5099,15 @@ function promouvoirCapture(id) {
 
 /* ─────────────── Import ─────────────── */
 
+/* Seuls les messages des CAPTURE_FRAICHEUR_JOURS derniers jours sont
+   importés : un export porte tout l'historique du groupe (3 ans, 8 947
+   offres pour SHINE IMMO au 01/12/2026), et une offre de plus de 60 jours
+   n'est de toute façon ni proposée ni publiée. Le seuil est figé au dépôt
+   des fichiers pour que l'aperçu et l'enregistrement comptent pareil. */
 async function preparerImport(fichiers) {
   const zone = document.getElementById('capture-import');
   if (!zone || !fichiers.length) return;
+  const depuis = new Date(Date.now() - CAPTURE_FRAICHEUR_JOURS * 86400000).toISOString();
   const lus = [];
   for (const f of fichiers) {
     if (/\.zip$/i.test(f.name)) {
@@ -5110,16 +5116,16 @@ async function preparerImport(fichiers) {
     }
     const texte = await f.text();
     const groupe = window.SLCM_CAPTURE.groupeDepuisFichier(f.name) || '';
-    lus.push({ nom: f.name, texte, groupe, p: window.SLCM_CAPTURE.preparer(texte, groupe) });
+    lus.push({ nom: f.name, texte, groupe, depuis, p: window.SLCM_CAPTURE.preparer(texte, groupe, depuis) });
   }
   capView.import = lus;
 
   const offres = lus.reduce((s, l) => s + (l.p ? l.p.annonces.length : 0), 0);
   zone.innerHTML = `<div class="alert alert-match">
-    <strong>${lus.length} fichier(s) lu(s), ${offres} offre(s) probable(s).</strong>
-    <p class="item-meta">Vérifie le nom de chaque groupe : il accompagne chaque annonce. Les annonces déjà importées ne seront ni recréées ni réanalysées.</p>
+    <strong>${lus.length} fichier(s) lu(s), ${offres} offre(s) probable(s) depuis le ${escHtml(formatDate(depuis))}.</strong>
+    <p class="item-meta">Vérifie le nom de chaque groupe : il accompagne chaque annonce. Les annonces déjà importées ne seront ni recréées ni réanalysées. Les messages de plus de ${CAPTURE_FRAICHEUR_JOURS} jours sont laissés de côté.</p>
     ${lus.map((l, i) => l.p ? `<div class="form-group">
-      <label for="cap-groupe-${i}">${escHtml(l.nom)} — ${l.p.total} message(s), ${l.p.annonces.length} offre(s) probable(s), ${l.p.ignores} écarté(s)</label>
+      <label for="cap-groupe-${i}">${escHtml(l.nom)} — ${l.p.total - l.p.anciens} message(s) récent(s), ${l.p.annonces.length} offre(s) probable(s), ${l.p.ignores} écarté(s)${l.p.anciens ? ` · ${l.p.anciens} plus ancien(s) ignoré(s)` : ''}</label>
       <input type="text" id="cap-groupe-${i}" value="${escAttr(l.groupe)}" placeholder="Nom du groupe">
     </div>` : `<p><strong>${escHtml(l.nom)}</strong> — ${escHtml(l.erreur)}</p>`).join('')}
     <div class="alert-actions">
@@ -5169,8 +5175,8 @@ async function enregistrerImport() {
     if (!l.p) return;
     const champ = document.getElementById('cap-groupe-' + i);
     const groupe = (champ && champ.value.trim()) || null;
-    const p = window.SLCM_CAPTURE.preparer(l.texte, groupe);
-    lusTotal += p.total;
+    const p = window.SLCM_CAPTURE.preparer(l.texte, groupe, l.depuis);
+    lusTotal += p.total - p.anciens;
     apparitions.push(...p.apparitions);
     p.annonces.forEach(a => {
       const deja = parEmpreinte.get(a.empreinte);

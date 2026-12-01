@@ -74,6 +74,14 @@ function run() {
   const encore = C.preparer(ANDROID + '\r\n' + ANDROID, 'Pros Douala');
   ok('réimporter le même export ne double pas les parutions', encore.apparitions.length === 3);
 
+  /* Limite de date : un export porte tout l'historique du groupe. */
+  const recent = C.preparer(ANDROID, 'Pros Douala', '2026-11-02T08:20:00+01:00');
+  ok('limite de date : seules les offres postées après le seuil restent',
+    recent.annonces.length === 1 && recent.annonces[0].auteur === 'Jean');
+  ok('limite de date : les messages plus anciens sont comptés à part', recent.anciens === 5);
+  ok('limite de date : les parutions anciennes ne sont pas enregistrées non plus', recent.apparitions.length === 1);
+  ok('sans limite, rien n’est écarté pour l’âge', p.anciens === 0);
+
   const resume = C.resumerApparitions([
     { auteur: 'Jean', groupe: 'B', posted_at: '2026-11-02T08:25:00+01:00' },
     { auteur: 'Paul Logpom', groupe: 'A', posted_at: '2026-11-02T07:30:00+00:00' },
