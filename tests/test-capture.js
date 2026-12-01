@@ -64,6 +64,29 @@ function run() {
   ok('2 annonces retenues sur l’extrait', p.annonces.length === 2);
   ok('le groupe est porté par chaque annonce', p.annonces.every(a => a.groupe === 'Pros Douala'));
 
+  /* sql/29 — la reprise de Jean n'est plus perdue : elle devient une
+     parution du même texte, avec son auteur et sa date. */
+  const terrainE = p.annonces.find(a => /logpom/i.test(a.message)).empreinte;
+  const parutions = p.apparitions.filter(x => x.empreinte === terrainE);
+  ok('les deux parutions du terrain sont gardées (Paul puis Jean)',
+    parutions.length === 2 && parutions.map(x => x.auteur).join(',') === 'Paul Logpom,Jean');
+  ok('une parution par offre retenue, ni plus ni moins', p.apparitions.length === 3);
+  const encore = C.preparer(ANDROID + '\r\n' + ANDROID, 'Pros Douala');
+  ok('réimporter le même export ne double pas les parutions', encore.apparitions.length === 3);
+
+  const resume = C.resumerApparitions([
+    { auteur: 'Jean', groupe: 'B', posted_at: '2026-11-02T08:25:00+01:00' },
+    { auteur: 'Paul Logpom', groupe: 'A', posted_at: '2026-11-02T07:30:00+00:00' },
+    { auteur: 'Jean', groupe: 'A', posted_at: '2026-11-03T10:00:00+01:00' },
+    { auteur: 'Paul Logpom', groupe: 'A', posted_at: '2026-11-02T08:07:00+01:00' }
+  ]);
+  ok('résumé : un auteur par ligne, le premier à poster en tête',
+    resume.length === 2 && resume[0].auteur === 'Paul Logpom' && resume[1].auteur === 'Jean');
+  ok('résumé : dates comparées en temps réel, pas en texte (07:30 UTC = 08:30 au Cameroun, après 08:07)',
+    resume[0].premiere === '2026-11-02T08:07:00+01:00');
+  ok('résumé : nombre de parutions et groupes de chacun',
+    resume[1].fois === 2 && resume[1].groupes.join(',') === 'B,A');
+
   ok('nom du groupe tiré du fichier (Android FR)', C.groupeDepuisFichier('Discussion WhatsApp avec Pros Immo Douala.txt') === 'Pros Immo Douala');
   ok('nom du groupe tiré du fichier (anglais)', C.groupeDepuisFichier('WhatsApp Chat with Terrains 237.txt') === 'Terrains 237');
   ok('« _chat.txt » (iPhone) ne donne pas de nom', C.groupeDepuisFichier('_chat.txt') === null);

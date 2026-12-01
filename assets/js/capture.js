@@ -151,21 +151,49 @@
 
   /** Tout l'export, prêt à enregistrer.
       Renvoie les compteurs pour l'écran, et les annonces retenues — une seule
-      par empreinte, la plus ancienne : c'est elle qui date l'offre. */
+      par empreinte, la plus ancienne : c'est elle qui date l'offre.
+      `apparitions` garde en plus CHAQUE parution (qui, quand) : le même
+      texte repris par un autre confrère n'est plus perdu (sql/29). */
   function preparer(texteBrut, groupe) {
     const { messages, systeme } = decouper(texteBrut);
     const vues = new Map();
+    const apparitions = new Map();
     let ignores = 0;
     for (const m of messages) {
       if (!ressembleAnnonce(m.texte)) { ignores++; continue; }
       const e = empreinte(m.texte);
+      const g = groupe || null;
+      const cle = [e, m.auteur, g, m.posted_at].join('|');
+      if (!apparitions.has(cle)) apparitions.set(cle, { empreinte: e, auteur: m.auteur, groupe: g, posted_at: m.posted_at });
       if (vues.has(e)) continue;
-      vues.set(e, { message: m.texte, empreinte: e, posted_at: m.posted_at, auteur: m.auteur, groupe: groupe || null });
+      vues.set(e, { message: m.texte, empreinte: e, posted_at: m.posted_at, auteur: m.auteur, groupe: g });
     }
-    return { total: messages.length, systeme, ignores, annonces: [...vues.values()] };
+    return { total: messages.length, systeme, ignores, annonces: [...vues.values()], apparitions: [...apparitions.values()] };
   }
 
-  const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer };
+  /** Les parutions d'une annonce, résumées pour l'affichage : un auteur par
+      ligne, sa première date, son nombre de parutions et ses groupes, dans
+      l'ordre d'arrivée. Le premier de la liste est le premier à avoir posté
+      ce texte DANS LES GROUPES IMPORTÉS — un indice, pas une preuve : la
+      source peut se trouver dans un groupe qu'on n'exporte pas. */
+  function resumerApparitions(liste) {
+    const parAuteur = new Map();
+    for (const a of (liste || [])) {
+      const k = String(a.auteur || '').trim() || '?';
+      const r = parAuteur.get(k) || { auteur: k, premiere: null, fois: 0, groupes: [] };
+      r.fois++;
+      /* Comparées en millisecondes : la base renvoie « …+00:00 », l'export
+         « …+01:00 » — comparer les textes mentirait d'une heure. */
+      const t = Date.parse(a.posted_at);
+      if (t && !(r.premiere && Date.parse(r.premiere) <= t)) r.premiere = a.posted_at;
+      if (a.groupe && !r.groupes.includes(a.groupe)) r.groupes.push(a.groupe);
+      parAuteur.set(k, r);
+    }
+    const date = r => Date.parse(r.premiere) || Infinity;
+    return [...parAuteur.values()].sort((x, y) => date(x) - date(y));
+  }
+
+  const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer, resumerApparitions };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (racine) racine.SLCM_CAPTURE = api;
 })(typeof window !== 'undefined' ? window : null);
