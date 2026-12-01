@@ -72,6 +72,30 @@ function run() {
   ok('ancien numéro à 8 chiffres reconnu après +237', C.cleNumero('+237 97629143') === '97629143');
   ok('un prix n’est pas pris pour un numéro', C.numerosCites('Prix 20.000.000 FCFA ou 150 000 000').length === 0);
 
+  /* ── Retrouver une annonce à partir de son texte ── */
+  const captees = [
+    Object.assign({}, source, { empreinte: C.empreinte(source.message) }),
+    Object.assign({}, relais, { empreinte: C.empreinte(relais.message) }),
+    Object.assign({}, ailleurs, { id: 7, message: 'Appartement meublé 3 chambres à Bonapriso, 80 000 la nuitée', empreinte: 'x' })
+  ];
+  const parutionsSource = [
+    { auteur: 'Immo_Copieur', groupe: 'G2', posted_at: '2026-11-25T10:00:00+01:00' },
+    { auteur: source.auteur, groupe: 'G1', posted_at: source.posted_at }
+  ];
+  const t = C.tracerAnnonce(' MON DIRECT officiel !! ' + TERRAIN, captees,
+    e => (e === captees[0].empreinte ? parutionsSource : null));
+  ok('texte identique (casse, espaces, ponctuation) : retrouvé à l’identique',
+    t.traces[0] && t.traces[0].annonce.id === 1 && t.traces[0].exact);
+  ok('la reprise retouchée est retrouvée aussi, par ressemblance', t.traces.some(x => x.annonce.id === 2 && !x.exact));
+  ok('une annonce sans rapport n’est pas retrouvée', !t.traces.some(x => x.annonce.id === 7));
+  ok('le premier à l’avoir posté est désigné, toutes parutions confondues', t.premier && t.premier.auteur === source.auteur);
+  ok('les parutions sont dans l’ordre du temps, sans doublon',
+    t.parutions.length === 3 && t.parutions.map(p => p.auteur).join(',') === [source.auteur, 'Immo_Relais', 'Immo_Copieur'].join(','));
+  ok('rien de retrouvé : pas de premier', C.tracerAnnonce('Studio à louer', captees).premier === null);
+  const mots = C.motsDistinctifs('Terrain titré à vendre à Logpom Montana, accès bitumé, mutation totale');
+  ok('mots de présélection : les plus longs, sans chiffres ni ponctuation',
+    mots.length === 4 && mots.includes('mutation') && mots.every(m => /^[a-zà-ÿ]+$/.test(m)));
+
   return { title: 'Annonceur principal d’un bien', checks };
 }
 

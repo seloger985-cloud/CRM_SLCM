@@ -1320,6 +1320,13 @@ async function showProperties(force) {
       <button onclick="exportCSV('properties')" class="ghost-btn" title="Exporter en CSV">Export CSV</button>
       <button onclick="showProperties(true)" class="ghost-btn" title="Recharger depuis selogercm.com">↻</button>
     </div>
+    <details class="prop-pli" id="traces-pli">
+      <summary>Retrouver une annonce à partir de son texte</summary>
+      <p class="item-meta">Colle une annonce reçue : le CRM cherche dans les groupes importés qui l’a postée, où, quand — et qui l’a postée en premier.</p>
+      <textarea id="traces-texte" rows="5" placeholder="Colle ici le texte de l’annonce, tel que tu l’as reçu."></textarea>
+      <div class="capture-actions"><button onclick="retrouverAnnonce()" class="btn btn-primary" id="traces-chercher">Chercher</button></div>
+      <div id="traces-resultat"></div>
+    </details>
     <div id="relances"></div>
     <p class="item-meta" id="prop-count"></p>
     <div class="list" id="prop-list"></div>
@@ -3881,15 +3888,123 @@ function renderRelances() {
   const liste = aRelancer(propsView.crm, propsView.site, relancesFaites(), Date.now());
   if (!liste.length) { box.innerHTML = ''; return; }
   const conf = new Map((propsView.confreres || []).map(c => [c.id, c]));
-  box.innerHTML = `<div class="alert alert-match">
-    <strong>${liste.length} bien${liste.length > 1 ? 's' : ''} de confrère en ligne depuis ${RELANCE_JOURS} jours ou plus</strong>
-    <p class="item-meta">Une offre de groupe se vend vite : vérifie qu'ils sont toujours disponibles. Vendu ? Bouton « Vendu » sur la fiche.</p>
+  /* Replié par défaut (01/12/2026) : déplié, la liste repoussait les biens
+     hors de l'écran. L'état ouvert/fermé survit à un « Relancer ». */
+  const ouvert = box.querySelector('details[open]') ? ' open' : '';
+  box.innerHTML = `<details class="prop-pli"${ouvert}>
+    <summary>${liste.length} bien${liste.length > 1 ? 's' : ''} de confrère à relancer <span class="item-meta">— en ligne depuis ${RELANCE_JOURS} jours ou plus</span></summary>
+    <p class="item-meta">Toujours disponibles ? Vendu : bouton « Vendu » sur la fiche.</p>
     ${liste.map(p => {
       const c = conf.get(p.confrere_id);
-      return `<div style="margin-top:6px">${escHtml(p.code)} — ${escHtml(p.title || '')}${c ? ' · ' + escHtml(c.name) : ''}
+      return `<div class="relance-ligne">${escHtml(p.code)} — ${escHtml(p.title || '')}${c ? ' · ' + escHtml(c.name) : ''}
         ${c && confrereWa(c) ? `<button onclick="relancerConfrere(${Number(p.id)})" class="ghost-btn">Relancer</button>` : '<span class="item-meta">(pas de numéro)</span>'}</div>`;
     }).join('')}
-  </div>`;
+  </details>`;
+}
+
+/* ═══════════════ RETROUVER UNE ANNONCE À PARTIR DE SON TEXTE ═══════════════
+   Deux requêtes : l'empreinte exacte, et une présélection sur les mots les
+   plus longs (une reprise retouchée en garde presque toujours). Le tri fin
+   se fait ici (SLCM_CAPTURE.tracerAnnonce), puis les parutions (sql/29)
+   donnent toutes les fois où le texte a circulé. */
+async function chercherTraces(texte) {
+  const C = window.SLCM_CAPTURE;
+  const cols = TABLE_COLS.annonces_captees;
+  const mots = C.motsDistinctifs(texte, 4);
+  const reqs = [supabaseClient.from('annonces_captees').select(cols).eq('empreinte', C.empreinte(texte))];
+  if (mots.length) {
+    reqs.push(supabaseClient.from('annonces_captees').select(cols)
+      .or(mots.map(m => `message.ilike.*${m}*`).join(','))
+      .order('posted_at', { ascending: false, nullsFirst: false }).limit(500));
+  }
+  const res = await Promise.all(reqs);
+  const err = res.find(r => r.error);
+  if (err) throw err.error;
+  const rows = res.flatMap(r => r.data || []);
+  const retenues = C.tracerAnnonce(texte, rows, null).traces.map(t => t.annonce);
+  const apparitions = await chargerApparitions(retenues);
+  return C.tracerAnnonce(texte, retenues, e => apparitions.get(e));
+}
+
+function nomTrace(auteur) {
+  const c = confrereDeAuteur(auteur, propsView.confreres);
+  return c ? c.name : String(auteur || '');
+}
+
+function numeroTrace(auteur) {
+  const c = confrereDeAuteur(auteur, propsView.confreres);
+  if (c) return confrereWa(c);
+  return auteurEstNumero(auteur) ? normalizePhone(auteur) : '';
+}
+
+/* Les fiches du CRM qui reprennent déjà ce texte : inutile de la ressaisir. */
+function fichesProches(texte) {
+  const C = window.SLCM_CAPTURE;
+  return (propsView.crm || [])
+    .map(p => ({ p, sim: C.similarite(texte, [p.title, p.description].filter(Boolean).join(' ')) }))
+    .filter(x => x.sim >= 0.5).sort((a, b) => b.sim - a.sim).slice(0, 3);
+}
+
+let tracesDernier = null;
+
+async function retrouverAnnonce() {
+  const zone = document.getElementById('traces-texte');
+  const out = document.getElementById('traces-resultat');
+  const btn = document.getElementById('traces-chercher');
+  if (!zone || !out) return;
+  const texte = zone.value.trim();
+  if (window.SLCM_CAPTURE.normaliser(texte).length < 40) {
+    out.innerHTML = '<p class="item-meta">Colle l’annonce entière : quelques mots ne suffisent pas à la reconnaître.</p>';
+    return;
+  }
+  btn.disabled = true;
+  out.innerHTML = '<p class="item-meta">Recherche…</p>';
+  try {
+    tracesDernier = await chercherTraces(texte);
+    out.innerHTML = renderTraces(tracesDernier, fichesProches(texte));
+  } catch (e) {
+    console.error('[traces]', e);
+    out.innerHTML = `<p class="item-meta">Recherche impossible : ${escHtml((e && e.message) || String(e))}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderTraces(r, fiches) {
+  const blocFiches = fiches.length ? `<div class="item-meta">Déjà dans le CRM : ${fiches.map(x =>
+    `<a href="#" onclick="editProperty(${Number(x.p.id)}); return false;">${escHtml(x.p.code || '')} — ${escHtml(x.p.title || '')}</a>`).join(' · ')}</div>` : '';
+  if (!r.premier) {
+    return `<p>Aucune trace dans les groupes importés.</p>
+      <p class="item-meta">Soit le texte n’y est jamais passé, soit il date d’avant la période importée (60 jours), soit il a été réécrit en profondeur.</p>${blocFiches}`;
+  }
+  const p = r.premier;
+  const identiques = r.parutions.filter(x => x.exact).length;
+  const proches = r.parutions.length - identiques;
+  const pluriel = (n, mot) => n + ' ' + mot + (n > 1 ? 's' : '');
+  const ligne = x => `<div class="trace-ligne">
+      <span>${escHtml(formatDate(x.posted_at))}</span>
+      <strong>${escHtml(nomTrace(x.auteur))}</strong>
+      <span class="item-meta">${escHtml(x.groupe || '')} · ${x.exact ? 'identique' : 'proche à ' + Math.round(x.sim * 100) + ' %'}</span>
+    </div>`;
+  return `<div class="capture-annonceur">
+      <div><strong>Posté en premier par ${escHtml(nomTrace(p.auteur))}</strong>
+        <span class="item-meta">— le ${escHtml(formatDate(p.posted_at))}${p.groupe ? ' dans « ' + escHtml(p.groupe) + ' »' : ''}${p.exact ? '' : ', texte proche à ' + Math.round(p.sim * 100) + ' %'}</span></div>
+      <div class="item-meta">${pluriel(r.parutions.length, 'parution')} retrouvée${r.parutions.length > 1 ? 's' : ''} :
+        ${identiques} au texte identique${proches ? ', ' + proches + ' au texte retouché' : ''}.
+        Le premier dans les groupes importés n’est pas forcément l’annonceur d’origine : à confirmer avec lui.</div>
+      ${numeroTrace(p.auteur) ? `<div class="capture-actions"><button onclick="ecrirePremierTrace()" class="ghost-btn">${ICON_WHATSAPP} ${escHtml(nomTrace(p.auteur))}</button></div>` : ''}
+    </div>
+    ${blocFiches}
+    <div class="traces-liste">${r.parutions.map(ligne).join('')}</div>`;
+}
+
+function ecrirePremierTrace() {
+  const p = tracesDernier && tracesDernier.premier;
+  if (!p) return;
+  const c = confrereDeAuteur(p.auteur, propsView.confreres);
+  const msg = `Bonjour${c ? ' ' + c.name : ''}, au sujet de votre annonce du ${formatDate(p.posted_at)}`
+    + `${p.groupe ? ' dans « ' + p.groupe + ' »' : ''} : « ${titreCapture(p.annonce)} ». Est-elle toujours disponible ?`;
+  sendWhatsApp(numeroTrace(p.auteur), msg);
 }
 
 function relancerConfrere(propertyId) {

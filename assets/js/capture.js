@@ -372,8 +372,62 @@
       || (Date.parse(x.premiere) || Infinity) - (Date.parse(y.premiere) || Infinity));
   }
 
+  /* ─────────────── Retrouver une annonce à partir de son texte ───────────────
+
+     Les agents reprennent les annonces des confrères presque mot pour mot.
+     Un texte collé retrouve donc ses traces : à l'identique par l'empreinte,
+     retouché (« Mon direct », autre contact, prix gonflé) par la part de
+     mots communs. Le premier à l'avoir posté est le meilleur indice de
+     l'annonceur d'origine — dans les groupes importés seulement. */
+
+  /** Les mots les plus longs du texte, pour présélectionner en base. */
+  function motsDistinctifs(texte, n) {
+    const vus = new Set();
+    return (String(texte || '').toLowerCase().match(/[a-zà-öø-ÿ]{6,}/g) || [])
+      .filter(m => !vus.has(m) && vus.add(m))
+      .sort((a, b) => b.length - a.length)
+      .slice(0, n || 4);
+  }
+
+  const parDate = (x, y) => (Date.parse(x.posted_at) || Infinity) - (Date.parse(y.posted_at) || Infinity);
+
+  /**
+   * `candidats` : annonces_captees ; `parutionsDe(empreinte)` : ses
+   * parutions (sql/29). Retourne les annonces retrouvées (identique d'abord,
+   * puis par ressemblance) et toutes leurs parutions dans l'ordre du temps.
+   */
+  function tracerAnnonce(texte, candidats, parutionsDe, seuil) {
+    const e = empreinte(texte), mots = motsDe(texte);
+    const min = seuil == null ? 0.5 : seuil;
+    const traces = [];
+    const dejaVues = new Set();
+    for (const a of candidats || []) {
+      if (dejaVues.has(a.id)) continue;
+      dejaVues.add(a.id);
+      const exact = a.empreinte === e;
+      const sim = exact ? 1 : similarite(mots, motsDe(a.message));
+      if (sim < min) continue;
+      const liste = (parutionsDe && parutionsDe(a.empreinte)) || [];
+      const parutions = (liste.length ? liste : [{ auteur: a.auteur, groupe: a.groupe, posted_at: a.posted_at }])
+        .slice().sort(parDate);
+      traces.push({ annonce: a, exact, sim, parutions });
+    }
+    traces.sort((x, y) => (y.exact - x.exact) || (y.sim - x.sim) || parDate(x.annonce, y.annonce));
+
+    const cles = new Set();
+    const toutes = [];
+    traces.forEach(t => t.parutions.forEach(p => {
+      const cle = [p.auteur, p.groupe, p.posted_at].join('|');
+      if (cles.has(cle)) return;
+      cles.add(cle);
+      toutes.push(Object.assign({ exact: t.exact, sim: t.sim, annonce: t.annonce }, p));
+    }));
+    toutes.sort(parDate);
+    return { empreinte: e, traces, parutions: toutes, premier: toutes[0] || null };
+  }
+
   const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer, resumerApparitions,
-    similarite, regrouperMemesBiens, cleNumero, numerosCites, classerAnnonceurs };
+    similarite, regrouperMemesBiens, cleNumero, numerosCites, classerAnnonceurs, motsDistinctifs, tracerAnnonce };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (racine) racine.SLCM_CAPTURE = api;
 })(typeof window !== 'undefined' ? window : null);
