@@ -1328,6 +1328,7 @@ async function showProperties(force) {
       <div id="traces-resultat"></div>
     </details>
     <div id="relances"></div>
+    <div class="quartier-filtres" id="prop-quartiers"></div>
     <p class="item-meta" id="prop-count"></p>
     <div class="list" id="prop-list"></div>
   `;
@@ -1399,6 +1400,64 @@ function thumbHtml(cover, key, type) {
 /* Fusionne les biens publiés sur selogercm.com et les saisies internes.
    Un bien du site déjà rattaché à une fiche CRM (listing_id) n'apparaît
    qu'une fois : la fiche CRM prime et porte le lien vers l'annonce. */
+/* ═══════════════ FILTRE PAR QUARTIER (01/12/2026) ═══════════════
+   Le quartier d'un bien, ramené au quartier principal (« Denver » →
+   Bonamoussadi, via SECTEURS) et comparé sans casse ni accents : « Bonabéri »
+   et « bonaberi » font un seul bouton. */
+const QUARTIERS_VISIBLES = 12;
+function quartierDuBien(r) {
+  const q = quartierEtSecteur({ district: r.district, address: r.address }).quartier || r.address;
+  const nom = String(q || '').split(',')[0].trim();
+  return { cle: looseKey(nom), nom };
+}
+
+/* [{cle, nom, n}] du plus fourni au moins fourni ; l'orthographe affichée
+   est la plus fréquente. */
+function compterQuartiers(rows) {
+  const par = new Map();
+  (rows || []).forEach(r => {
+    const { cle, nom } = quartierDuBien(r);
+    if (!cle) return;
+    if (!par.has(cle)) par.set(cle, { cle, n: 0, noms: new Map() });
+    const e = par.get(cle);
+    e.n++;
+    e.noms.set(nom, (e.noms.get(nom) || 0) + 1);
+  });
+  return [...par.values()].map(e => {
+    const nom = [...e.noms.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    return { cle: e.cle, n: e.n, nom: nom.charAt(0).toUpperCase() + nom.slice(1) };
+  }).sort((a, b) => b.n - a.n || a.nom.localeCompare(b.nom, 'fr'));
+}
+
+function renderQuartiersBiens(rows) {
+  const box = document.getElementById('prop-quartiers');
+  if (!box) return;
+  const liste = compterQuartiers(rows);
+  if (!liste.length) { box.innerHTML = ''; return; }
+  const choisi = propsView.quartier;
+  let visibles = propsView.tousQuartiers ? liste : liste.slice(0, QUARTIERS_VISIBLES);
+  if (choisi && !visibles.some(q => q.cle === choisi)) {
+    const q = liste.find(x => x.cle === choisi);
+    visibles = visibles.concat(q ? [q] : [{ cle: choisi, nom: choisi, n: 0 }]);
+  }
+  const bouton = (cle, libelle, n) => `<button type="button" class="quartier-puce${cle === choisi ? ' is-active' : ''}"
+      onclick="choisirQuartierBiens('${escAttr(cle)}')">${escHtml(libelle)} <span class="quartier-n">${n}</span></button>`;
+  const reste = liste.length - QUARTIERS_VISIBLES;
+  box.innerHTML = bouton('', 'Tous', rows.length)
+    + visibles.map(q => bouton(q.cle, q.nom, q.n)).join('')
+    + (reste > 0 ? `<button type="button" class="ghost-btn quartier-plus" onclick="basculerQuartiersBiens()">${propsView.tousQuartiers ? 'Moins' : '+ ' + reste + ' autre' + (reste > 1 ? 's' : '')}</button>` : '');
+}
+
+function choisirQuartierBiens(cle) {
+  propsView.quartier = propsView.quartier === cle ? '' : cle;
+  renderPropsList();
+}
+
+function basculerQuartiersBiens() {
+  propsView.tousQuartiers = !propsView.tousQuartiers;
+  renderPropsList();
+}
+
 function mergeProperties() {
   const linked = new Set(propsView.crm.map(p => p.listing_id).filter(Boolean));
   /* Les annonces par identifiant : une fiche CRM rattachée ne porte que
@@ -1421,7 +1480,7 @@ function mergeProperties() {
     .filter(l => !linked.has(l.id))
     .map(l => ({
       id: null, _siteId: l.id, _slug: l.slug, _ref: l.ref || '', _src: 'site', _linked: false,
-      title: l.title, address: [l.district, l.city].filter(Boolean).join(', '),
+      title: l.title, address: [l.district, l.city].filter(Boolean).join(', '), district: l.district,
       price: l.price, status: l.status, type: l.type, created_at: l.created_at,
       _cover: coverOf(l)
     }));
@@ -1442,6 +1501,10 @@ function renderPropsList() {
       return terms.every(t => hay.indexOf(t) !== -1);
     });
   }
+  /* Les compteurs suivent la source et la recherche, pas le quartier choisi :
+     on voit ce que donnerait un autre quartier avant d'y cliquer. */
+  renderQuartiersBiens(rows);
+  if (propsView.quartier) rows = rows.filter(r => quartierDuBien(r).cle === propsView.quartier);
 
   const box = document.getElementById('prop-list');
   const cnt = document.getElementById('prop-count');

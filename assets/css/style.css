@@ -763,6 +763,11 @@ input::placeholder, textarea::placeholder {
 .prop-pli[open] > summary { margin-bottom: var(--space-2); }
 .prop-pli textarea { width: 100%; box-sizing: border-box; }
 .relance-ligne { margin-top: var(--space-1); }
+.quartier-filtres { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-2) 0; }
+.quartier-puce { padding: 4px 10px; border: 1px solid var(--border-2); border-radius: 999px; background: transparent; color: var(--fg-0); cursor: pointer; font: inherit; font-size: 0.875rem; }
+.quartier-puce:hover { border-color: var(--fg-1); }
+.quartier-puce.is-active { background: var(--fg-0); color: var(--bg-0); border-color: var(--fg-0); }
+.quartier-n { opacity: 0.6; margin-left: 2px; }
 .traces-liste { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
 .trace-ligne { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
 .capture-message {
