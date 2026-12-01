@@ -159,15 +159,23 @@
       l'historique du groupe (3 ans pour SHINE IMMO au 01/12/2026 : 8 947
       offres, dont 45 du dernier mois) ; sans cette limite, l'import enverrait
       des milliers de biens périmés à l'analyse payante. Un message dont la
-      date n'a pas pu être lue est gardé : on ne sait pas l'écarter. */
-  function preparer(texteBrut, groupe, depuis) {
+      date n'a pas pu être lue est gardé : on ne sait pas l'écarter.
+      `depuisPro` (facultatif, plus ancien que `depuis`) : un bien
+      commercial (estPro) reste gardé jusqu'à cette date — ces biens sont
+      rares et se louent lentement ; ils sont comptés dans `prosAnciens`. */
+  function preparer(texteBrut, groupe, depuis, depuisPro) {
     const { messages, systeme } = decouper(texteBrut);
     const vues = new Map();
     const apparitions = new Map();
     const seuil = depuis ? new Date(depuis).getTime() : 0;
-    let ignores = 0, anciens = 0;
+    const seuilPro = depuisPro ? new Date(depuisPro).getTime() : seuil;
+    let ignores = 0, anciens = 0, prosAnciens = 0;
     for (const m of messages) {
-      if (seuil && m.posted_at && Date.parse(m.posted_at) < seuil) { anciens++; continue; }
+      const t = m.posted_at ? Date.parse(m.posted_at) : NaN;
+      if (seuil && t < seuil) {
+        if (!(t >= seuilPro && estPro(m.texte) && ressembleAnnonce(m.texte))) { anciens++; continue; }
+        prosAnciens++;
+      }
       if (!ressembleAnnonce(m.texte)) { ignores++; continue; }
       const e = empreinte(m.texte);
       const g = groupe || null;
@@ -176,7 +184,69 @@
       if (vues.has(e)) continue;
       vues.set(e, { message: m.texte, empreinte: e, posted_at: m.posted_at, auteur: m.auteur, groupe: g });
     }
-    return { total: messages.length, systeme, ignores, anciens, annonces: [...vues.values()], apparitions: [...apparitions.values()] };
+    return { total: messages.length, systeme, ignores, anciens, prosAnciens, annonces: [...vues.values()], apparitions: [...apparitions.values()] };
+  }
+
+  /* ─────────────── Biens professionnels ───────────────
+     Entrepôts, bureaux, boutiques, locaux commerciaux : les commissions les
+     plus fortes, noyées dans le flot des appartements. « magasin » seul
+     n'en est pas un (au Cameroun, c'est le débarras d'une maison), ni « un
+     bureau » au singulier (la pièce d'une villa). */
+  const PRO = /\b(entrep[oô]ts?|hangars?|locaux|local (?:commercial|professionnel|[aà] usage)|espaces? (?:commercial|commerciaux|de bureaux?)|bureaux|plateaux? (?:de )?bureaux?|immeubles? (?:commercial|commerciaux|de bureaux)|boutiques?|show[- ]?rooms?|magasins? de stockage|usines?|zone industrielle)\b/i;
+  const TYPES_PRO = ['warehouse', 'office', 'shop', 'commercial'];
+
+  function estPro(texte) { return PRO.test(String(texte || '')); }
+
+  /* ─────────────── Carte des confrères ───────────────
+     Qui détient vraiment les biens, où, et qui ne fait que relayer. Chaque
+     bien (annonces regroupées par regrouperMemesBiens) a une source :
+     l'annonceur confirmé (sql/30), sinon le premier du classement s'il
+     devance nettement le second. Les autres auteurs du bien le relaient ;
+     leur prix, comparé à celui de la source, mesure la marge ajoutée.
+     opts : { cleQuartier(a), nomQuartier(a), parutionsDe(a), numeroDe(auteur) } */
+  function carteConfreres(annonces, opts) {
+    const o = opts || {};
+    const cleQ = o.cleQuartier || (a => normaliser(a.district));
+    const nomQ = o.nomQuartier || (a => a.district || '');
+    const groupes = regrouperMemesBiens(annonces || [], cleQ);
+    const vus = new Set();
+    const par = new Map();
+    const fiche = auteur => {
+      if (!par.has(auteur)) par.set(auteur, { auteur, biens: 0, sources: 0, relais: 0, ecarts: [],
+        quartiers: new Map(), types: new Map(), derniere: null });
+      return par.get(auteur);
+    };
+    const compter = (m, k) => { if (k) m.set(k, (m.get(k) || 0) + 1); };
+
+    for (const a of annonces || []) {
+      if (vus.has(a.id)) continue;
+      const bien = groupes.get(a.id) || [a];
+      bien.forEach(x => vus.add(x.id));
+      const cands = classerAnnonceurs(bien, o.parutionsDe, o.numeroDe);
+      const confirme = (bien.find(x => x.annonceur_principal) || {}).annonceur_principal;
+      const net = cands.length === 1 || (cands.length > 1 && cands[0].score > cands[1].score);
+      const source = confirme || (net ? cands[0].auteur : null);
+      const prixSource = (cands.find(c => c.auteur === source) || {}).prix;
+      const q = nomQ(a);
+      for (const c of cands) {
+        const f = fiche(c.auteur);
+        f.biens++;
+        compter(f.quartiers, q);
+        compter(f.types, a.type);
+        if (c.premiere && !(f.derniere && Date.parse(f.derniere) >= Date.parse(c.premiere))) f.derniere = c.premiere;
+        if (source === c.auteur) f.sources++;
+        else if (source) {
+          f.relais++;
+          if (prixSource && c.prix) f.ecarts.push(c.prix / prixSource - 1);
+        }
+      }
+    }
+    const trier = m => [...m.entries()].sort((x, y) => y[1] - x[1]);
+    return [...par.values()].map(f => ({
+      auteur: f.auteur, biens: f.biens, sources: f.sources, relais: f.relais,
+      marge: f.ecarts.length ? f.ecarts.reduce((s, x) => s + x, 0) / f.ecarts.length : null,
+      quartiers: trier(f.quartiers), types: trier(f.types), derniere: f.derniere
+    })).sort((x, y) => y.sources - x.sources || y.biens - x.biens || x.auteur.localeCompare(y.auteur));
   }
 
   /** Les parutions d'une annonce, résumées pour l'affichage : un auteur par
@@ -427,7 +497,8 @@
   }
 
   const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer, resumerApparitions,
-    similarite, regrouperMemesBiens, cleNumero, numerosCites, classerAnnonceurs, motsDistinctifs, tracerAnnonce };
+    similarite, regrouperMemesBiens, cleNumero, numerosCites, classerAnnonceurs, motsDistinctifs, tracerAnnonce,
+    estPro, TYPES_PRO, carteConfreres };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (racine) racine.SLCM_CAPTURE = api;
 })(typeof window !== 'undefined' ? window : null);

@@ -4767,6 +4767,7 @@ async function showConfreres() {
     <h2>Confrères</h2>
     <div class="toolbar">
       <button onclick="showConfrereForm()" class="btn btn-primary">Ajouter</button>
+      <button onclick="showCarteConfreres()" class="ghost-btn" title="Qui détient les biens, où, et qui ne fait que relayer">Carte des confrères</button>
       <button onclick="showProperties()" class="ghost-btn">← Biens</button>
     </div>
     <div class="list">
@@ -4938,6 +4939,134 @@ function champsCapture(b) {
 /* Une offre de groupe se périme vite : au-delà de deux mois, la proposer à
    un client, c'est surtout lui annoncer un bien déjà parti. */
 const CAPTURE_FRAICHEUR_JOURS = 60;
+/* Sauf les biens pro, gardés un an : rares, ils se louent lentement. */
+const CAPTURE_PRO_JOURS = 365;
+
+/* Un bien pro (01/12/2026) : par le type lu à l'analyse ; par les mots du
+   message seulement si l'analyse n'a pas donné de type (« proche des
+   boutiques » dans une annonce d'appartement ne doit pas compter). */
+function estCaptePro(a) {
+  const C = window.SLCM_CAPTURE;
+  return C.TYPES_PRO.includes(a.type) || (!a.type && C.estPro(a.message));
+}
+
+function showBiensPro() {
+  Object.assign(capView, { type: 'pro', periode: '365', statut: 'offres', rs: '' });
+  showCaptures(true);
+}
+
+/* ═══════════════ CARTE DES CONFRÈRES (01/12/2026) ═══════════════
+   Qui détient vraiment les biens, dans quels quartiers, et qui ne fait que
+   relayer (avec quelle marge). Calcul : SLCM_CAPTURE.carteConfreres, sur
+   les offres analysées de la période. Les filtres (quartier, type)
+   s'appliquent AVANT le calcul : « qui a les terrains de Logpom ? ». */
+const carteView = { rows: [], apparitions: new Map(), liste: [], periode: '90', quartier: '', type: '', rs: '' };
+
+async function chargerCarte() {
+  const depuis = new Date(Date.now() - Number(carteView.periode) * 86400000).toISOString();
+  const rows = [];
+  for (let de = 0; de < 5000; de += 1000) {
+    const { data, error } = await supabaseClient.from('annonces_captees').select(TABLE_COLS.annonces_captees)
+      .in('statut', ['analysee', 'promue']).gte('posted_at', depuis)
+      .order('posted_at', { ascending: false }).range(de, de + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const [apparitions, confreres] = await Promise.all([chargerApparitions(rows), getAll('confreres'), chargerPrincipaux(rows)]);
+  capView.confreres = confreres;
+  Object.assign(carteView, { rows, apparitions });
+}
+
+async function showCarteConfreres(recharger) {
+  UI.showLoading();
+  try {
+    if (recharger !== false) await chargerCarte();
+  } catch (e) {
+    mainContent.innerHTML = `<h2>Carte des confrères</h2><div class="alert alert-warning">${escHtml(e.message || String(e))}</div>
+      <button onclick="showCaptures()" class="ghost-btn">← Annonces des groupes</button>`;
+    return;
+  }
+  const opt = (val, cur, label) => `<option value="${escAttr(val)}" ${cur === val ? 'selected' : ''}>${escHtml(label)}</option>`;
+  const quartiers = compterQuartiers(carteView.rows);
+  mainContent.innerHTML = `
+    <h2>Carte des confrères</h2>
+    <p class="item-meta">Qui détient les biens qui circulent dans tes groupes, et qui ne fait que les relayer. « Source » : le premier à poster, celui dont les autres citent le numéro, ou celui que tu as confirmé.</p>
+    <div class="toolbar">
+      <select id="carte-quartier" class="search-select">
+        ${opt('', carteView.quartier, 'Tous les quartiers')}${quartiers.map(q => opt(q.cle, carteView.quartier, q.nom + ' (' + q.n + ')')).join('')}
+      </select>
+      <select id="carte-type" class="search-select">
+        ${opt('', carteView.type, 'Tous types')}${opt('pro', carteView.type, 'Biens pro')}${Object.keys(TYPE_FR).map(k => opt(k, carteView.type, TYPE_FR[k])).join('')}
+      </select>
+      <select id="carte-rs" class="search-select">
+        ${opt('', carteView.rs, 'Vente et location')}${opt('sale', carteView.rs, 'Vente')}${opt('rent', carteView.rs, 'Location')}
+      </select>
+      <select id="carte-periode" class="search-select">
+        ${opt('30', carteView.periode, '30 derniers jours')}${opt('90', carteView.periode, '3 derniers mois')}${opt('365', carteView.periode, '12 derniers mois')}
+      </select>
+      <button onclick="showCaptures()" class="ghost-btn">← Annonces des groupes</button>
+    </div>
+    <p class="item-meta" id="carte-count"></p>
+    <div class="list" id="carte-list"></div>`;
+  ['quartier', 'type', 'rs'].forEach(k => {
+    const s = document.getElementById('carte-' + k);
+    s.addEventListener('change', () => { carteView[k] = s.value; renderCarte(); });
+  });
+  const per = document.getElementById('carte-periode');
+  per.addEventListener('change', () => { carteView.periode = per.value; showCarteConfreres(); });
+  renderCarte();
+}
+
+function renderCarte() {
+  const box = document.getElementById('carte-list');
+  if (!box) return;
+  const rows = carteView.rows.filter(a =>
+    (!carteView.rs || a.rent_sale === carteView.rs)
+    && (!carteView.type || (carteView.type === 'pro' ? estCaptePro(a) : a.type === carteView.type))
+    && (!carteView.quartier || quartierDuBien(a).cle === carteView.quartier));
+  const liste = window.SLCM_CAPTURE.carteConfreres(rows, {
+    cleQuartier: a => quartierDuBien(a).cle,
+    nomQuartier: a => quartierDuBien(a).nom,
+    parutionsDe: a => carteView.apparitions.get(a.empreinte),
+    numeroDe: numeroDeAuteur
+  });
+  carteView.liste = liste;
+  const cnt = document.getElementById('carte-count');
+  if (cnt) cnt.textContent = `${rows.length} offre(s) analysée(s) · ${liste.length} auteur(s)` + (liste.length > 80 ? ' — les 80 premiers affichés' : '');
+  if (!liste.length) { box.innerHTML = '<p>Aucune offre analysée pour ces critères.</p>'; return; }
+  const pct = x => (x >= 0 ? '+ ' : '− ') + Math.abs(Math.round(x * 100)) + ' %';
+  box.innerHTML = liste.slice(0, 80).map((f, i) => {
+    const profil = f.sources >= 3 && f.sources >= 2 * f.relais ? 'Détient des biens'
+      : (f.relais > f.sources ? 'Surtout relais' : '');
+    const top = (paires, nom) => paires.slice(0, 3).map(([k, n]) => escHtml(nom ? nom(k) : k) + ' ' + n).join(', ');
+    return `<div class="list-item capture-card">
+      <div><strong>${escHtml(nomAuteur(f.auteur))}</strong>${profil ? ` <span class="src-badge ${f.relais > f.sources ? 'src-crm' : 'src-site'}">${profil}</span>` : ''}</div>
+      <div>Source de <strong>${f.sources}</strong> bien(s) · relaie ${f.relais} · présent sur ${f.biens}${f.marge != null && f.relais ? ` <span class="item-meta">— en relais, prix ${pct(f.marge)} en moyenne</span>` : ''}</div>
+      <div class="item-meta">Surtout : ${top(f.quartiers) || '—'} · ${top(f.types, k => TYPE_FR[k] || k) || '—'}</div>
+      <div class="item-meta">Dernière annonce : ${escHtml(formatDate(f.derniere))}</div>
+      <div class="capture-actions">
+        ${numeroDeAuteur(f.auteur) ? `<button onclick="ecrireConfrereCarte(${i})" class="ghost-btn">${ICON_WHATSAPP} WhatsApp</button>` : ''}
+        <button onclick="voirAnnoncesAuteur(${i})" class="ghost-btn">Ses annonces</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function ecrireConfrereCarte(i) {
+  const f = carteView.liste[i];
+  if (!f) return;
+  const c = confrereDeAuteur(f.auteur, capView.confreres);
+  sendWhatsApp(numeroDeAuteur(f.auteur), `Bonjour${c ? ' ' + c.name : ''}, `);
+}
+
+function voirAnnoncesAuteur(i) {
+  const f = carteView.liste[i];
+  if (!f) return;
+  Object.assign(capView, { q: String(f.auteur || ''), type: carteView.type, rs: carteView.rs,
+    periode: carteView.periode, statut: 'offres' });
+  showCaptures(true);
+}
 
 /* Les demandes EN ATTENTE du site (pas encore importées), sous forme de
    recherches que match.js sait évaluer. Le client n'existe pas encore :
@@ -5185,13 +5314,15 @@ async function showCaptures(force) {
     <div class="toolbar">
       <label for="capture-fichiers" class="btn btn-primary">Importer des exports</label>
       <button onclick="showPublicationLot()" class="ghost-btn" title="Créer les fiches des ventes et les publier sur selogercm.com">Publier les ventes sur le site</button>
+      <button onclick="showBiensPro()" class="ghost-btn" title="Entrepôts, bureaux, boutiques, locaux commerciaux des 12 derniers mois">Biens pro</button>
+      <button onclick="showCarteConfreres()" class="ghost-btn" title="Qui détient les biens, où, et qui ne fait que relayer">Carte des confrères</button>
       <input type="file" id="capture-fichiers" accept=".txt,text/plain" multiple hidden>
       <input type="search" id="cap-search" class="search-input" placeholder="Rechercher : quartier, type, confrère, mot du message…" value="${escAttr(capView.q)}">
       <select id="cap-rs" class="search-select">
         ${opt('', capView.rs, 'Vente et location')}${opt('sale', capView.rs, 'Vente')}${opt('rent', capView.rs, 'Location')}
       </select>
       <select id="cap-type" class="search-select">
-        ${opt('', capView.type, 'Tous types')}${Object.keys(TYPE_FR).map(k => opt(k, capView.type, escHtml(TYPE_FR[k]))).join('')}
+        ${opt('', capView.type, 'Tous types')}${opt('pro', capView.type, 'Biens pro (entrepôts, bureaux, boutiques)')}${Object.keys(TYPE_FR).map(k => opt(k, capView.type, escHtml(TYPE_FR[k]))).join('')}
       </select>
       <input type="number" id="cap-prix" class="search-input" min="0" step="1000" placeholder="Prix max (FCFA)" value="${escAttr(capView.prixMax)}">
       <select id="cap-periode" class="search-select">
@@ -5246,7 +5377,7 @@ function renderCaptures() {
   const max = Number(capView.prixMax) || 0;
   const rows = capView.rows.filter(a => {
     if (capView.rs && a.rent_sale !== capView.rs) return false;
-    if (capView.type && a.type !== capView.type) return false;
+    if (capView.type === 'pro' ? !estCaptePro(a) : (capView.type && a.type !== capView.type)) return false;
     if (max && !(a.price > 0 && a.price <= max)) return false;
     if (!mots.length) return true;
     const c = confrereDeAuteur(a.auteur, capView.confreres);
@@ -5395,6 +5526,8 @@ async function preparerImport(fichiers) {
   const zone = document.getElementById('capture-import');
   if (!zone || !fichiers.length) return;
   const depuis = new Date(Date.now() - CAPTURE_FRAICHEUR_JOURS * 86400000).toISOString();
+  /* Les biens pro restent gardés 12 mois : rares, ils se louent lentement. */
+  const depuisPro = new Date(Date.now() - CAPTURE_PRO_JOURS * 86400000).toISOString();
   const lus = [];
   for (const f of fichiers) {
     if (/\.zip$/i.test(f.name)) {
@@ -5403,7 +5536,7 @@ async function preparerImport(fichiers) {
     }
     const texte = await f.text();
     const groupe = window.SLCM_CAPTURE.groupeDepuisFichier(f.name) || '';
-    lus.push({ nom: f.name, texte, groupe, depuis, p: window.SLCM_CAPTURE.preparer(texte, groupe, depuis) });
+    lus.push({ nom: f.name, texte, groupe, depuis, depuisPro, p: window.SLCM_CAPTURE.preparer(texte, groupe, depuis, depuisPro) });
   }
   capView.import = lus;
 
@@ -5412,7 +5545,7 @@ async function preparerImport(fichiers) {
     <strong>${lus.length} fichier(s) lu(s), ${offres} offre(s) probable(s) depuis le ${escHtml(formatDate(depuis))}.</strong>
     <p class="item-meta">Vérifie le nom de chaque groupe : il accompagne chaque annonce. Les annonces déjà importées ne seront ni recréées ni réanalysées. Les messages de plus de ${CAPTURE_FRAICHEUR_JOURS} jours sont laissés de côté.</p>
     ${lus.map((l, i) => l.p ? `<div class="form-group">
-      <label for="cap-groupe-${i}">${escHtml(l.nom)} — ${l.p.total - l.p.anciens} message(s) récent(s), ${l.p.annonces.length} offre(s) probable(s), ${l.p.ignores} écarté(s)${l.p.anciens ? ` · ${l.p.anciens} plus ancien(s) ignoré(s)` : ''}</label>
+      <label for="cap-groupe-${i}">${escHtml(l.nom)} — ${l.p.total - l.p.anciens} message(s) récent(s), ${l.p.annonces.length} offre(s) probable(s), ${l.p.ignores} écarté(s)${l.p.prosAnciens ? ` (dont ${l.p.prosAnciens} bien(s) pro de moins de 12 mois)` : ''}${l.p.anciens ? ` · ${l.p.anciens} plus ancien(s) ignoré(s)` : ''}</label>
       <input type="text" id="cap-groupe-${i}" value="${escAttr(l.groupe)}" placeholder="Nom du groupe">
     </div>` : `<p><strong>${escHtml(l.nom)}</strong> — ${escHtml(l.erreur)}</p>`).join('')}
     <div class="alert-actions">
@@ -5462,7 +5595,7 @@ async function enregistrerImport() {
     if (!l.p) return;
     const champ = document.getElementById('cap-groupe-' + i);
     const groupe = (champ && champ.value.trim()) || null;
-    const p = window.SLCM_CAPTURE.preparer(l.texte, groupe, l.depuis);
+    const p = window.SLCM_CAPTURE.preparer(l.texte, groupe, l.depuis, l.depuisPro);
     lusTotal += p.total - p.anciens;
     apparitions.push(...p.apparitions);
     p.annonces.forEach(a => {

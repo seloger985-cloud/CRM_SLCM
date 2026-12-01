@@ -96,6 +96,38 @@ function run() {
   ok('mots de présélection : les plus longs, sans chiffres ni ponctuation',
     mots.length === 4 && mots.includes('mutation') && mots.every(m => /^[a-zà-ÿ]+$/.test(m)));
 
+  /* ── Biens professionnels ── */
+  ok('entrepôt, bureaux, boutique, local commercial : reconnus comme biens pro',
+    ['Entrepôt de 700 m² à Bonabéri', 'Plateau de bureaux à Akwa', 'Boutique à louer au marché', 'Local commercial à Bonapriso',
+      'Espace de bureaux climatisé'].every(C.estPro));
+  ok('« magasin » (débarras) et « un bureau » (pièce de villa) ne le sont pas',
+    !C.estPro('Villa 4 chambres, salon, cuisine, magasin, un bureau, Makepe'));
+
+  const export1 = [
+    '01/03/2026, 09:00 - Paul: Entrepôt à louer à Bonabéri, 700 m², quai de chargement, 2 500 000 FCFA par mois',
+    '01/03/2026, 09:05 - Paul: Appartement à louer à Makepe, 3 chambres, salon, 250 000 FCFA par mois',
+    '28/11/2026, 10:00 - Jean: Studio à louer à Logpom, 60 000 FCFA par mois, eau et électricité'
+  ].join('\n');
+  const prep = C.preparer(export1, 'G', '2026-10-02T00:00:00Z', '2025-12-01T00:00:00Z');
+  ok('import : un bien pro de 9 mois est gardé, un appartement du même jour ne l’est pas',
+    prep.annonces.length === 2 && prep.annonces.some(a => /Entrepôt/.test(a.message)) && prep.prosAnciens === 1 && prep.anciens === 1);
+  ok('import : sans date limite pro, la limite des 60 jours s’applique à tout',
+    C.preparer(export1, 'G', '2026-10-02T00:00:00Z').annonces.length === 1);
+
+  /* ── Carte des confrères ── */
+  const carte = C.carteConfreres([source, relais, voisin], { numeroDe: () => '' });
+  const fiche = a => carte.find(f => f.auteur === a);
+  ok('carte : la source compte un bien source, le relais un relais', fiche(source.auteur).sources === 1 && fiche('Immo_Relais').relais === 1);
+  ok('carte : la marge du relais est mesurée (+ 14 %)', Math.round(fiche('Immo_Relais').marge * 100) === 14);
+  ok('carte : un bien à un seul auteur compte comme source', fiche('Immo_Autre').sources === 1 && fiche('Immo_Autre').relais === 0);
+  ok('carte : les quartiers et types sont comptés', fiche(source.auteur).quartiers[0][0] === 'Logpom' && fiche(source.auteur).types[0][0] === 'plots-of-land');
+  const confirme = C.carteConfreres([Object.assign({}, source, { annonceur_principal: 'Immo_Relais' }),
+    Object.assign({}, relais, { annonceur_principal: 'Immo_Relais' })]);
+  ok('carte : l’annonceur confirmé par l’agent prime sur le classement',
+    confirme.find(f => f.auteur === 'Immo_Relais').sources === 1 && confirme.find(f => f.auteur === source.auteur).relais === 1);
+  const egalite = C.carteConfreres([Object.assign({}, source, { message: TERRAIN }), Object.assign({}, relais, { message: TERRAIN, posted_at: source.posted_at, price: source.price })]);
+  ok('carte : à égalité d’indices, personne n’est déclaré source', egalite.every(f => f.sources === 0 && f.relais === 0 && f.biens === 1));
+
   return { title: 'Annonceur principal d’un bien', checks };
 }
 
