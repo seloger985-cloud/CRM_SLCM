@@ -757,6 +757,14 @@ input::placeholder, textarea::placeholder {
 /* Annonces des groupes (sql/16) : le message d’origine, replié par défaut,
    garde ses retours à la ligne — une annonce de confrère se lit en lignes. */
 .capture-details { margin-top: var(--space-2); }
+/* Propriétés : relances et recherche de traces repliées (01/12/2026). */
+.prop-pli { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-1); border-radius: var(--radius-md); }
+.prop-pli > summary { cursor: pointer; color: var(--fg-1); }
+.prop-pli[open] > summary { margin-bottom: var(--space-2); }
+.prop-pli textarea { width: 100%; box-sizing: border-box; }
+.relance-ligne { margin-top: var(--space-1); }
+.traces-liste { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.trace-ligne { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
 .capture-message {
   white-space: pre-wrap;
   margin-top: var(--space-2);
