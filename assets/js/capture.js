@@ -153,13 +153,21 @@
       Renvoie les compteurs pour l'écran, et les annonces retenues — une seule
       par empreinte, la plus ancienne : c'est elle qui date l'offre.
       `apparitions` garde en plus CHAQUE parution (qui, quand) : le même
-      texte repris par un autre confrère n'est plus perdu (sql/29). */
-  function preparer(texteBrut, groupe) {
+      texte repris par un autre confrère n'est plus perdu (sql/29).
+      `depuis` (date ISO ou ms, facultatif) : les messages plus anciens sont
+      laissés de côté et comptés dans `anciens`. Un export contient TOUT
+      l'historique du groupe (3 ans pour SHINE IMMO au 01/12/2026 : 8 947
+      offres, dont 45 du dernier mois) ; sans cette limite, l'import enverrait
+      des milliers de biens périmés à l'analyse payante. Un message dont la
+      date n'a pas pu être lue est gardé : on ne sait pas l'écarter. */
+  function preparer(texteBrut, groupe, depuis) {
     const { messages, systeme } = decouper(texteBrut);
     const vues = new Map();
     const apparitions = new Map();
-    let ignores = 0;
+    const seuil = depuis ? new Date(depuis).getTime() : 0;
+    let ignores = 0, anciens = 0;
     for (const m of messages) {
+      if (seuil && m.posted_at && Date.parse(m.posted_at) < seuil) { anciens++; continue; }
       if (!ressembleAnnonce(m.texte)) { ignores++; continue; }
       const e = empreinte(m.texte);
       const g = groupe || null;
@@ -168,7 +176,7 @@
       if (vues.has(e)) continue;
       vues.set(e, { message: m.texte, empreinte: e, posted_at: m.posted_at, auteur: m.auteur, groupe: g });
     }
-    return { total: messages.length, systeme, ignores, annonces: [...vues.values()], apparitions: [...apparitions.values()] };
+    return { total: messages.length, systeme, ignores, anciens, annonces: [...vues.values()], apparitions: [...apparitions.values()] };
   }
 
   /** Les parutions d'une annonce, résumées pour l'affichage : un auteur par
