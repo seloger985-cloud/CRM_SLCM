@@ -4682,7 +4682,7 @@ const CAPTURE_STATUTS = {
 
 const capView = {
   rows: [], confreres: [], demands: [], clients: [], attente: 0, import: null, orphelins: [],
-  siteRecherches: [], recentes: [], lot: [],
+  siteRecherches: [], recentes: [], lot: [], apparitions: new Map(),
   q: '', rs: '', type: '', prixMax: '', periode: '90', statut: 'offres',
   loaded: false, enCours: false, stop: false
 };
@@ -4820,8 +4820,59 @@ async function chargerCaptures() {
   let site = [];
   try { site = (await siteFetch('crm-demandes')).demandes || []; }
   catch (e) { console.error('[capture] demandes du site indisponibles :', e && e.message); }
-  Object.assign(capView, { rows: res.data || [], confreres, demands, clients, attente,
-    siteRecherches: recherchesDuSite(site), loaded: true });
+  const rows = res.data || [];
+  Object.assign(capView, { rows, confreres, demands, clients, attente,
+    siteRecherches: recherchesDuSite(site), apparitions: await chargerApparitions(rows), loaded: true });
+}
+
+/* Les parutions des annonces affichées, rangées par empreinte (sql/29).
+   Facultatif : sans la migration, les cartes s'affichent sans la ligne
+   « Aussi posté par ». */
+async function chargerApparitions(rows) {
+  const parEmpreinte = new Map();
+  try {
+    const empreintes = [...new Set((rows || []).map(r => r.empreinte).filter(Boolean))];
+    for (let i = 0; i < empreintes.length; i += 150) {
+      const { data, error } = await supabaseClient.from('annonce_apparitions')
+        .select('empreinte,auteur,groupe,posted_at')
+        .in('empreinte', empreintes.slice(i, i + 150));
+      if (error) throw error;
+      (data || []).forEach(a => {
+        if (!parEmpreinte.has(a.empreinte)) parEmpreinte.set(a.empreinte, []);
+        parEmpreinte.get(a.empreinte).push(a);
+      });
+    }
+  } catch (e) {
+    console.error('[capture] parutions indisponibles :', e && e.message);
+  }
+  return parEmpreinte;
+}
+
+/* « Aussi posté par » : les AUTRES auteurs du même texte, dans l'ordre où
+   ils l'ont posté. Si l'auteur affiché n'est pas le premier, on le dit :
+   c'est le premier indice de qui est l'annonceur principal. */
+function lignesApparitions(a) {
+  const liste = capView.apparitions && capView.apparitions.get(a.empreinte);
+  if (!liste || !liste.length) return '';
+  const resume = window.SLCM_CAPTURE.resumerApparitions(liste);
+  const moi = String(a.auteur || '').trim();
+  const autres = resume.filter(r => r.auteur !== moi);
+  const reposts = (resume.find(r => r.auteur === moi) || { fois: 1 }).fois - 1;
+  if (!autres.length && !reposts) return '';
+  const nom = auteur => {
+    const c = confrereDeAuteur(auteur, capView.confreres);
+    return escHtml(c ? c.name : auteur);
+  };
+  const morceaux = [];
+  if (autres.length) {
+    morceaux.push('Aussi posté par ' + autres.map(r =>
+      `${nom(r.auteur)} <span class="item-meta">(${escHtml(formatDate(r.premiere))}${r.groupes.length ? ', ' + r.groupes.map(escHtml).join(', ') : ''}${r.fois > 1 ? ', ' + r.fois + ' fois' : ''})</span>`).join(' · '));
+  }
+  if (reposts) morceaux.push(`${nom(moi)} l’a reposté ${reposts} fois`);
+  const premier = resume[0];
+  const alerte = premier && premier.auteur !== moi && Date.parse(premier.premiere) < Date.parse(a.posted_at)
+    ? `<div><strong>Posté d’abord par ${nom(premier.auteur)}</strong> <span class="item-meta">— dans les groupes importés</span></div>` : '';
+  return `<div class="capture-apparitions">${alerte}<div class="item-meta">${morceaux.join(' — ')}</div></div>`;
 }
 
 async function showCaptures(force) {
@@ -5000,6 +5051,7 @@ function captureCard(a) {
     <div><strong>${escHtml(titreCapture(a))}</strong> <span class="item-meta">${escHtml(CAPTURE_STATUT_FR[a.statut] || a.statut)}</span></div>
     <div>${escHtml(quoi)}${quoi ? ' · ' : ''}<strong>${escHtml(prix)}</strong></div>
     <div class="item-meta">${qui} · ${escHtml(formatDate(a.posted_at))}${a.groupe ? ' · ' + escHtml(a.groupe) : ''}</div>
+    ${lignesApparitions(a)}
     ${interesses.length ? `<div class="alert alert-match"><strong>Intéresse :</strong> ${interesses.map(escHtml).join(', ')}</div>` : ''}
     ${a.erreur ? `<div class="item-meta">Échec : ${escHtml(a.erreur)}</div>` : ''}
     <details class="capture-details"><summary class="item-meta">Message d’origine</summary><div class="capture-message">${escHtml(a.message)}</div></details>
@@ -5083,6 +5135,26 @@ function annulerImport() {
   if (zone) zone.innerHTML = '';
 }
 
+/* Chaque parution d'une annonce : qui l'a postée, où, quand (sql/29).
+   Y compris les reprises du même texte par d'autres confrères, que la
+   table des annonces ne garde pas (une ligne par empreinte). Sans erreur
+   bloquante : si la migration 29 n'est pas jouée, les annonces sont déjà
+   enregistrées — seule la trace des reprises manque, on le dit. */
+async function enregistrerApparitions(apparitions) {
+  try {
+    for (let i = 0; i < apparitions.length; i += 300) {
+      const { error } = await supabaseClient.from('annonce_apparitions')
+        .upsert(apparitions.slice(i, i + 300), { onConflict: 'empreinte,auteur,groupe,posted_at', ignoreDuplicates: true });
+      if (error) throw error;
+    }
+    return true;
+  } catch (e) {
+    console.error('[capture] apparitions non enregistrées :', e && e.message);
+    UI.toast('Annonces enregistrées, mais pas la liste de qui les a postées (migration sql/29 jouée ?).', 'warning', 8000);
+    return false;
+  }
+}
+
 async function enregistrerImport() {
   const lus = capView.import || [];
   const bouton = document.getElementById('cap-import-go');
@@ -5091,6 +5163,7 @@ async function enregistrerImport() {
   /* Toutes les annonces de tous les fichiers, une par empreinte : le même
      bien posté dans deux groupes garde sa PREMIÈRE parution. */
   const parEmpreinte = new Map();
+  const apparitions = [];
   let lusTotal = 0;
   lus.forEach((l, i) => {
     if (!l.p) return;
@@ -5098,6 +5171,7 @@ async function enregistrerImport() {
     const groupe = (champ && champ.value.trim()) || null;
     const p = window.SLCM_CAPTURE.preparer(l.texte, groupe);
     lusTotal += p.total;
+    apparitions.push(...p.apparitions);
     p.annonces.forEach(a => {
       const deja = parEmpreinte.get(a.empreinte);
       if (!deja || (a.posted_at && (!deja.posted_at || a.posted_at < deja.posted_at))) parEmpreinte.set(a.empreinte, a);
@@ -5122,6 +5196,7 @@ async function enregistrerImport() {
         .upsert(nouvelles.slice(i, i + 200), { onConflict: 'empreinte', ignoreDuplicates: true });
       if (error) throw error;
     }
+    await enregistrerApparitions(apparitions);
 
     capView.import = null;
     UI.toast(`${lusTotal} message(s) lu(s) : ${toutes.length} offre(s) probable(s), dont ${toutes.length - nouvelles.length} déjà connue(s) et ${nouvelles.length} nouvelle(s).`, 'success', 8000);
