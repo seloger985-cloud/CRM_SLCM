@@ -201,7 +201,179 @@
     return [...parAuteur.values()].sort((x, y) => date(x) - date(y));
   }
 
-  const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer, resumerApparitions };
+  /* ─────────────── Même bien, autres mots (01/12/2026) ───────────────
+
+     Un confrère qui reprend l'annonce d'un autre la retouche : il ajoute
+     « Mon direct officiel », change le contact, gonfle le prix de sa marge.
+     L'empreinte ne les rapproche plus. Deux annonces analysées sont tenues
+     pour LE MÊME BIEN si rien ne les contredit (transaction, type, surface,
+     chambres, prix à 30 % près) et si, au choix :
+       - leurs textes partagent l'essentiel de leurs mots (≥ 60 %) ;
+       - ce sont deux ventes au même quartier, de même surface ;
+       - leurs textes se ressemblent (≥ 40 %) au même quartier.
+     Prudent à dessein : rien n'est fusionné, l'agent voit les annonces
+     regroupées et tranche. */
+  const MOTS_VIDES = new Set(['les', 'des', 'une', 'pour', 'avec', 'dans', 'sur', 'est', 'qui',
+    'par', 'pas', 'plus', 'tres', 'bien', 'vous', 'nous', 'que', 'aux', 'son', 'ses', 'sans']);
+
+  function motsDe(texte) {
+    return new Set(normaliser(texte).split(' ').filter(m => m.length >= 3 && !MOTS_VIDES.has(m)));
+  }
+
+  /** Part des mots communs (indice de Jaccard), de 0 à 1. */
+  function similarite(a, b) {
+    const x = a instanceof Set ? a : motsDe(a), y = b instanceof Set ? b : motsDe(b);
+    if (!x.size || !y.size) return 0;
+    let communs = 0;
+    for (const m of x) if (y.has(m)) communs++;
+    return communs / (x.size + y.size - communs);
+  }
+
+  /* Deux montants compatibles : l'un des deux inconnu, ou écart ≤ 30 %
+     (la marge qu'un relais ajoute volontiers). */
+  function prixCompatibles(p, q) {
+    const a = Number(p) || 0, b = Number(q) || 0;
+    if (!(a > 0 && b > 0)) return true;
+    return Math.abs(a - b) / Math.max(a, b) <= 0.3;
+  }
+  const egauxOuInconnus = (p, q) => !(Number(p) > 0 && Number(q) > 0) || Number(p) === Number(q);
+
+  function memeBien(a, b, cleQuartier, motsA, motsB) {
+    if (a.rent_sale && b.rent_sale && a.rent_sale !== b.rent_sale) return false;
+    if (a.type && b.type && a.type !== b.type) return false;
+    if (!egauxOuInconnus(a.surface_m2, b.surface_m2) || !egauxOuInconnus(a.bedrooms, b.bedrooms)) return false;
+    if (!prixCompatibles(a.price, b.price) || !prixCompatibles(a.price_m2, b.price_m2)) return false;
+    /* Deux quartiers connus et différents : deux biens, même si le texte
+       se ressemble — un confrère réutilise son gabarit d'une annonce à
+       l'autre (« Bjr les chefs, chambre à louer lieu dit… »). */
+    const q = cleQuartier(a), qb = cleQuartier(b);
+    if (q && qb && q !== qb) return false;
+    const sim = similarite(motsA || a.message, motsB || b.message);
+    if (sim >= 0.6) return true;
+    if (!q || q !== qb) return false;
+    if (a.rent_sale === 'sale' && b.rent_sale === 'sale' && a.type && a.type === b.type
+        && Number(a.surface_m2) > 0 && Number(a.surface_m2) === Number(b.surface_m2)) return true;
+    return sim >= 0.4;
+  }
+
+  /** Les annonces regroupées par bien : Map id → [annonces du même bien],
+      pour les seules annonces qui ont au moins un double. `cleQuartier(a)`
+      rend le quartier normalisé (l'écran connaît les secteurs, pas ce
+      fichier) ; à défaut, le quartier lu par l'analyse. */
+  function regrouperMemesBiens(annonces, cleQuartier) {
+    const q = cleQuartier || (a => normaliser(a.district));
+    const liste = (annonces || []).filter(a => a && a.id != null);
+    const mots = new Map(liste.map(a => [a.id, motsDe(a.message)]));
+    const parent = new Map(liste.map(a => [a.id, a.id]));
+    const racine = id => { while (parent.get(id) !== id) id = parent.get(id); return id; };
+    /* Seules des annonces de même transaction et même type peuvent être le
+       même bien : on ne compare qu'à l'intérieur de ces familles. */
+    const familles = new Map();
+    liste.forEach(a => {
+      const k = (a.rent_sale || '?') + '|' + (a.type || '?');
+      if (!familles.has(k)) familles.set(k, []);
+      familles.get(k).push(a);
+    });
+    for (const f of familles.values()) {
+      for (let i = 0; i < f.length; i++) {
+        for (let j = i + 1; j < f.length; j++) {
+          if (racine(f[i].id) === racine(f[j].id)) continue;
+          if (memeBien(f[i], f[j], q, mots.get(f[i].id), mots.get(f[j].id))) parent.set(racine(f[j].id), racine(f[i].id));
+        }
+      }
+    }
+    const groupes = new Map();
+    liste.forEach(a => {
+      const r = racine(a.id);
+      if (!groupes.has(r)) groupes.set(r, []);
+      groupes.get(r).push(a);
+    });
+    const out = new Map();
+    for (const g of groupes.values()) if (g.length > 1) g.forEach(a => out.set(a.id, g));
+    return out;
+  }
+
+  /* ─────────────── Qui est l'annonceur principal ? ───────────────
+
+     Des indices, pas une preuve — l'agent confirme d'un clic :
+       premier    +3  le premier à avoir posté le bien (groupes importés)
+       cite       +3  son numéro figure dans l'annonce d'un AUTRE confrère
+       direct     +2  il écrit « mon direct », « direct propriétaire »…
+       moinsCher  +1  le prix le plus bas : un relais ajoute sa marge
+       relaie     −2  il poste un numéro qui n'est pas le sien
+       partage    −1  il écrit « collabo », « partage »… */
+  const DIRECT = /\b(mon|en|du|ma)\s+direct\b|\bdirect\s+(officiel|proprio|propri[ée]taire|bailleur)\b|\bje suis (le |la )?(propri[ée]taire|bailleur)\b/i;
+  const PARTAGE = /\bcollabo(ration)?\b|\bpartag[ée]e?s?\b|\bpartage\b/i;
+
+  /** Un numéro camerounais réduit à ses chiffres utiles : 9 chiffres
+      commençant par 6 (mobile), ou 8 après l'indicatif (ancien plan). Un
+      prix (« 20.000.000 ») ne passe pas. */
+  function cleNumero(s) {
+    let d = String(s || '').replace(/\D/g, '');
+    if (d.startsWith('00')) d = d.slice(2);
+    const indicatif = d.startsWith('237');
+    if (indicatif) d = d.slice(3);
+    if (d.length === 9 && d[0] === '6') return d;
+    if (indicatif && d.length === 8) return d;
+    return '';
+  }
+
+  function numerosCites(texte) {
+    return [...new Set((String(texte || '').match(/\+?\d[\d\s.-]{7,}\d/g) || []).map(cleNumero).filter(Boolean))];
+  }
+
+  /** Les candidats, du plus probable au moins probable :
+      [{ auteur, score, premiere, prix, indices: [{code, ...}], annonces }].
+      `parutionsDe(annonce)` rend ses parutions (sql/29) ; sans elles,
+      l'auteur et la date de l'annonce tiennent lieu de parution unique.
+      `numeroDe(auteur)` (facultatif) rend le numéro d'un auteur connu par
+      son nom — l'écran le tire des fiches confrères. */
+  function classerAnnonceurs(groupe, parutionsDe, numeroDe) {
+    const cands = new Map();
+    const cand = auteur => {
+      if (!cands.has(auteur)) cands.set(auteur, { auteur, score: 0, premiere: null, prix: null, indices: [], annonces: [], textes: [] });
+      return cands.get(auteur);
+    };
+    for (const a of (groupe || [])) {
+      const ps = (parutionsDe && parutionsDe(a)) || [];
+      const liste = ps.length ? ps : [{ auteur: a.auteur, posted_at: a.posted_at }];
+      for (const p of liste) {
+        const c = cand(String(p.auteur || '').trim() || '?');
+        const t = Date.parse(p.posted_at);
+        if (t && !(c.premiere && Date.parse(c.premiere) <= t)) c.premiere = p.posted_at;
+        if (Number(a.price) > 0 && !(c.prix && c.prix <= Number(a.price))) c.prix = Number(a.price);
+        if (!c.annonces.includes(a)) { c.annonces.push(a); c.textes.push(String(a.message || '')); }
+      }
+    }
+    const tous = [...cands.values()];
+    const marquer = (c, code, points, extra) => { c.score += points; c.indices.push(Object.assign({ code }, extra)); };
+
+    const dates = tous.filter(c => c.premiere).sort((x, y) => Date.parse(x.premiere) - Date.parse(y.premiere));
+    if (dates.length > 1 && Date.parse(dates[0].premiere) < Date.parse(dates[1].premiere)) marquer(dates[0], 'premier', 3);
+
+    const numeros = new Map(tous.map(c => [c, cleNumero(c.auteur) || cleNumero(numeroDe && numeroDe(c.auteur))]));
+    for (const c of tous) {
+      const cites = new Set(c.textes.flatMap(numerosCites));
+      if (c.textes.some(t => DIRECT.test(t))) marquer(c, 'direct', 2);
+      if (c.textes.some(t => PARTAGE.test(t))) marquer(c, 'partage', -1);
+      const moi = numeros.get(c);
+      if (moi && cites.size && !cites.has(moi)) marquer(c, 'relaie', -2);
+      for (const autre of tous) {
+        const n = numeros.get(autre);
+        if (autre !== c && n && cites.has(n)) marquer(autre, 'cite', 3, { par: c.auteur });
+      }
+    }
+
+    const prix = tous.filter(c => c.prix).sort((x, y) => x.prix - y.prix);
+    if (prix.length > 1 && prix[0].prix < prix[1].prix) marquer(prix[0], 'moinsCher', 1);
+
+    tous.forEach(c => { delete c.textes; });
+    return tous.sort((x, y) => y.score - x.score
+      || (Date.parse(x.premiere) || Infinity) - (Date.parse(y.premiere) || Infinity));
+  }
+
+  const api = { nettoyer, decouper, ressembleAnnonce, normaliser, empreinte, groupeDepuisFichier, preparer, resumerApparitions,
+    similarite, regrouperMemesBiens, cleNumero, numerosCites, classerAnnonceurs };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (racine) racine.SLCM_CAPTURE = api;
 })(typeof window !== 'undefined' ? window : null);
