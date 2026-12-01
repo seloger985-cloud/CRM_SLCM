@@ -4682,7 +4682,7 @@ const CAPTURE_STATUTS = {
 
 const capView = {
   rows: [], confreres: [], demands: [], clients: [], attente: 0, import: null, orphelins: [],
-  siteRecherches: [], recentes: [], lot: [], apparitions: new Map(),
+  siteRecherches: [], recentes: [], lot: [], apparitions: new Map(), memesBiens: new Map(),
   q: '', rs: '', type: '', prixMax: '', periode: '90', statut: 'offres',
   loaded: false, enCours: false, stop: false
 };
@@ -4821,8 +4821,117 @@ async function chargerCaptures() {
   try { site = (await siteFetch('crm-demandes')).demandes || []; }
   catch (e) { console.error('[capture] demandes du site indisponibles :', e && e.message); }
   const rows = res.data || [];
+  const [apparitions] = await Promise.all([chargerApparitions(rows), chargerPrincipaux(rows)]);
   Object.assign(capView, { rows, confreres, demands, clients, attente,
-    siteRecherches: recherchesDuSite(site), apparitions: await chargerApparitions(rows), loaded: true });
+    siteRecherches: recherchesDuSite(site), apparitions, loaded: true });
+  capView.memesBiens = window.SLCM_CAPTURE.regrouperMemesBiens(
+    rows.filter(a => a.statut === 'analysee' || a.statut === 'promue'),
+    a => looseKey(quartierEtSecteur(a).quartier));
+}
+
+/* L'annonceur principal confirmé par l'agent (sql/30), lu À PART de
+   TABLE_COLS : sans la migration, la liste s'affiche quand même. Posé
+   directement sur les lignes. */
+async function chargerPrincipaux(rows) {
+  try {
+    const ids = (rows || []).map(r => r.id);
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data, error } = await supabaseClient.from('annonces_captees')
+        .select('id,annonceur_principal').in('id', ids.slice(i, i + 150)).not('annonceur_principal', 'is', null);
+      if (error) throw error;
+      const par = new Map((data || []).map(d => [d.id, d.annonceur_principal]));
+      rows.forEach(r => { if (par.has(r.id)) r.annonceur_principal = par.get(r.id); });
+    }
+  } catch (e) {
+    console.error('[capture] annonceur principal indisponible :', e && e.message);
+  }
+}
+
+/* ── Annonceur principal (01/12/2026) ──
+   Le même bien, repris par plusieurs confrères, est regroupé
+   (SLCM_CAPTURE.regrouperMemesBiens) et ses auteurs classés par indices
+   (classerAnnonceurs). L'agent confirme d'un clic ; la confirmation est
+   posée sur toutes les annonces du groupe. */
+const INDICE_FR = {
+  premier: () => 'premier à poster',
+  cite: i => 'son numéro figure dans l’annonce de ' + nomAuteur(i.par),
+  direct: () => 'écrit « direct »',
+  moinsCher: () => 'prix le plus bas'
+};
+
+function nomAuteur(auteur) {
+  const c = confrereDeAuteur(auteur, capView.confreres);
+  return c ? c.name : String(auteur || '');
+}
+
+function numeroDeAuteur(auteur) {
+  const c = confrereDeAuteur(auteur, capView.confreres);
+  if (c) return confrereWa(c);
+  return auteurEstNumero(auteur) ? normalizePhone(auteur) : '';
+}
+
+function candidatsAnnonceur(a) {
+  const groupe = (capView.memesBiens && capView.memesBiens.get(a.id)) || [a];
+  return {
+    groupe,
+    cands: window.SLCM_CAPTURE.classerAnnonceurs(groupe,
+      x => capView.apparitions && capView.apparitions.get(x.empreinte), numeroDeAuteur)
+  };
+}
+
+function blocAnnonceur(a) {
+  const { groupe, cands } = candidatsAnnonceur(a);
+  if (cands.length < 2) return lignesApparitions(a);
+  const confirme = (groupe.find(x => x.annonceur_principal) || {}).annonceur_principal || '';
+  const principal = confirme || cands[0].auteur;
+  const id = Number(a.id);
+  const raisons = confirme ? '' : (cands[0].indices
+    .filter(i => INDICE_FR[i.code]).map(i => INDICE_FR[i.code](i)).join(', ') || 'aucun indice net : à vérifier');
+  const autres = cands.filter(c => c.auteur !== principal);
+  const detail = c => [c.prix ? formatMoney(c.prix) + ' FCFA' : '', c.premiere ? formatDate(c.premiere) : ''].filter(Boolean).join(', ');
+  const boutons = [];
+  if (numeroDeAuteur(principal)) boutons.push(`<button onclick="ecrireAnnonceur(${id})" class="ghost-btn">${ICON_WHATSAPP} ${escHtml(nomAuteur(principal))}</button>`);
+  if (!confirme) boutons.push(`<button onclick="confirmerAnnonceur(${id}, 0)" class="btn btn-primary">C’est bien lui</button>`);
+  cands.forEach((c, i) => {
+    if (c.auteur !== principal) boutons.push(`<button onclick="confirmerAnnonceur(${id}, ${i})" class="ghost-btn">Non, c’est ${escHtml(nomAuteur(c.auteur))}</button>`);
+  });
+  return `<div class="capture-annonceur">
+    <div><strong>${confirme ? 'Annonceur principal' : 'Annonceur probable'} : ${escHtml(nomAuteur(principal))}</strong>
+      <span class="item-meta">${confirme ? '— confirmé' : '— ' + escHtml(raisons)}</span></div>
+    <div class="item-meta">Même bien proposé aussi par : ${autres.map(c => escHtml(nomAuteur(c.auteur)) + (detail(c) ? ' (' + escHtml(detail(c)) + ')' : '')).join(' · ')}${groupe.length > 1 ? ' — ' + groupe.length + ' annonces regroupées' : ''}</div>
+    <div class="capture-actions">${boutons.join(' ')}</div>
+  </div>`;
+}
+
+async function confirmerAnnonceur(id, rang) {
+  const a = capView.rows.find(r => r.id === id) || capView.recentes.find(r => r.id === id);
+  if (!a) return;
+  const { groupe, cands } = candidatsAnnonceur(a);
+  const choisi = cands[rang];
+  if (!choisi) return;
+  const ids = groupe.map(x => x.id);
+  const { error } = await supabaseClient.from('annonces_captees')
+    .update({ annonceur_principal: choisi.auteur }).in('id', ids);
+  if (error) {
+    UI.handleError(/annonceur_principal/.test(error.message || '')
+      ? new Error('La migration sql/30_annonceur_principal.sql n’est pas encore jouée.') : error);
+    return;
+  }
+  groupe.forEach(x => { x.annonceur_principal = choisi.auteur; });
+  renderCaptures();
+  UI.toast(`Annonceur principal : ${nomAuteur(choisi.auteur)}.`, 'success');
+}
+
+function ecrireAnnonceur(id) {
+  const a = capView.rows.find(r => r.id === id) || capView.recentes.find(r => r.id === id);
+  if (!a) return;
+  const { groupe, cands } = candidatsAnnonceur(a);
+  const auteur = (groupe.find(x => x.annonceur_principal) || {}).annonceur_principal || (cands[0] && cands[0].auteur);
+  const sienne = groupe.find(x => x.auteur === auteur) || a;
+  const c = confrereDeAuteur(auteur, capView.confreres);
+  const msg = `Bonjour${c ? ' ' + c.name : ''}, au sujet de votre annonce du ${formatDate(sienne.posted_at)}`
+    + `${sienne.groupe ? ' dans « ' + sienne.groupe + ' »' : ''} : « ${titreCapture(sienne)} ». Est-elle toujours disponible ?`;
+  sendWhatsApp(numeroDeAuteur(auteur), msg);
 }
 
 /* Les parutions des annonces affichées, rangées par empreinte (sql/29).
@@ -5051,7 +5160,7 @@ function captureCard(a) {
     <div><strong>${escHtml(titreCapture(a))}</strong> <span class="item-meta">${escHtml(CAPTURE_STATUT_FR[a.statut] || a.statut)}</span></div>
     <div>${escHtml(quoi)}${quoi ? ' · ' : ''}<strong>${escHtml(prix)}</strong></div>
     <div class="item-meta">${qui} · ${escHtml(formatDate(a.posted_at))}${a.groupe ? ' · ' + escHtml(a.groupe) : ''}</div>
-    ${lignesApparitions(a)}
+    ${blocAnnonceur(a)}
     ${interesses.length ? `<div class="alert alert-match"><strong>Intéresse :</strong> ${interesses.map(escHtml).join(', ')}</div>` : ''}
     ${a.erreur ? `<div class="item-meta">Échec : ${escHtml(a.erreur)}</div>` : ''}
     <details class="capture-details"><summary class="item-meta">Message d’origine</summary><div class="capture-message">${escHtml(a.message)}</div></details>
