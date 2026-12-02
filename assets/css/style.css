@@ -247,6 +247,12 @@ nav button svg {
   opacity: 0.85;
 }
 
+/* Tiroir mobile (02/12/2026) : sur ordinateur, le bouton ☰ est masqué et
+   le tiroir s'efface — nav et boutons restent des enfants directs de header. */
+.menu-toggle { display: none; }
+.tiroir { display: contents; }
+.tiroir-fond { display: none; }
+
 /* Toggle theme button au bas de sidebar */
 .theme-toggle {
   margin-top: auto;
@@ -1421,57 +1427,39 @@ input::placeholder, textarea::placeholder {
     padding: var(--space-3);
   }
   header h1 {
-    flex-basis: 100%;
-    padding-bottom: var(--space-3);
-    margin-bottom: var(--space-2);
+    flex: 1;
+    padding: 0;
+    margin: 0;
+    border-bottom: none;
   }
-  /* Dix entrées de navigation, sur un écran de 375px.
-     En s'enroulant, elles occupaient quatre rangées : il fallait faire
-     défiler avant d'atteindre le contenu, sur l'écran qu'on ouvre le plus
-     souvent debout, entre deux visites.
+  /* Les onglets dans un tiroir à gauche (02/12/2026). Avant : une rangée
+     qui défilait de côté — dix-huit entrées dont on ne voyait que trois.
+     Le tiroir les montre toutes d'un coup d'œil, et la barre du haut ne
+     garde que ☰ et le nom. app.js (basculerTiroir) l'ouvre et le ferme. */
+  header { align-items: center; flex-wrap: nowrap; gap: var(--space-2); position: sticky; top: 0; z-index: 900; }
+  .menu-toggle {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; padding: 0; margin: 0;
+    background: transparent; border: 1px solid var(--border-1); border-radius: var(--radius-md);
+    color: var(--fg-0); cursor: pointer;
+  }
+  .tiroir {
+    display: flex; flex-direction: column; gap: var(--space-2);
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 1001;
+    width: min(82vw, 300px);
+    padding: var(--space-4) var(--space-3);
+    background: var(--bg-1); border-right: 1px solid var(--border-1);
+    overflow-y: auto; overscroll-behavior: contain;
+    transform: translateX(-105%);
+    transition: transform var(--duration) var(--ease);
+    visibility: hidden;
+  }
+  body.tiroir-ouvert .tiroir { transform: none; visibility: visible; box-shadow: 4px 0 24px rgba(0, 0, 0, 0.25); }
+  .tiroir-fond { display: block; position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.4); }
+  .tiroir-fond[hidden] { display: none; }
+  body.tiroir-ouvert { overflow: hidden; }
 
-     Elles tiennent désormais sur UNE rangée qui défile horizontalement.
-     Rien n'est caché derrière un menu — c'est délibéré : masquer trois
-     écrans supposerait de savoir lesquels sont secondaires, et cela dépend
-     de la façon dont l'agence travaille, pas du CSS. Le défilement laisse
-     tout accessible et rend l'arbitrage inutile.
-     app.js ramène l'entrée active dans le champ de vision au chargement. */
-  nav {
-    flex: 1 1 100%;
-    flex-direction: row;
-    flex-wrap: nowrap;
-    gap: var(--space-1);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x proximity;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    padding-bottom: 2px;
-  }
-  nav::-webkit-scrollbar { display: none; }
-
-  nav button {
-    width: auto;
-    flex: 0 0 auto;
-    scroll-snap-align: start;
-    padding: 8px var(--space-3);
-    font-size: var(--fs-sm);
-    white-space: nowrap;
-  }
-
-  /* Les deux boutons de bas de colonne repassent côte à côte sur une ligne.
-     La règle de bureau `.theme-toggle ~ .theme-toggle` est plus spécifique
-     que `.theme-toggle` : il faut la neutraliser explicitement ici, sinon
-     son padding-top: 0 écrase celui de ce bloc. */
-  .theme-toggle,
-  .theme-toggle ~ .theme-toggle {
-    width: auto;
-    margin-top: var(--space-2);
-    margin-left: 0;
-    border-top: none;
-    padding: 8px var(--space-3);
-  }
-  .theme-toggle { margin-left: auto; }
+  nav button { padding: 10px 12px; }
   main {
     grid-column: 1;
     grid-row: 2;

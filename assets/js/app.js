@@ -33,6 +33,28 @@ function setActiveNav(btn) {
   }
 }
 
+/* ── Tiroir de navigation sur téléphone (02/12/2026) ──
+   ☰ ouvre les onglets à gauche ; un onglet choisi, un toucher sur le fond
+   ou Échap le referment. Sur ordinateur le bouton est masqué : rien ne
+   change. */
+const menuToggle = document.getElementById('menu-toggle');
+const tiroirFond = document.getElementById('tiroir-fond');
+function basculerTiroir(ouvrir) {
+  const ouvert = typeof ouvrir === 'boolean' ? ouvrir : !document.body.classList.contains('tiroir-ouvert');
+  document.body.classList.toggle('tiroir-ouvert', ouvert);
+  if (menuToggle) {
+    menuToggle.setAttribute('aria-expanded', String(ouvert));
+    menuToggle.setAttribute('aria-label', ouvert ? 'Fermer le menu' : 'Ouvrir le menu');
+  }
+  if (tiroirFond) tiroirFond.hidden = !ouvert;
+}
+if (menuToggle) menuToggle.addEventListener('click', () => basculerTiroir());
+if (tiroirFond) tiroirFond.addEventListener('click', () => basculerTiroir(false));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.body.classList.contains('tiroir-ouvert')) basculerTiroir(false);
+});
+document.querySelectorAll('header nav button').forEach(b => b.addEventListener('click', () => basculerTiroir(false)));
+
 function navTo(btn, fn) {
   return () => {
     setActiveNav(btn);
