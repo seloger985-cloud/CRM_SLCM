@@ -8,7 +8,7 @@
 
 const VEILLE_STATUTS = { atrier: ['nouvelle'], gardees: ['gardee'], fiches: ['promue'], ecartees: ['ecartee'] };
 const veilleView = { rows: [], sources: [], demands: [], clients: [], statut: 'atrier', source: '', rs: '', type: '',
-  periode: '7', q: '', loaded: false };
+  periode: '7', q: '', prixMax: '', loaded: false };
 
 /* L'annonce en cours de transformation en fiche : lue par app.js à
    l'enregistrement, pour relier les deux. */
@@ -77,11 +77,13 @@ async function showVeille(force) {
       <select id="veille-source" class="search-select">${opt('', veilleView.source, 'Tous les sites')}${veilleView.sources.map(s => opt(s.code, veilleView.source, s.nom)).join('')}</select>
       <select id="veille-rs" class="search-select">${opt('', veilleView.rs, 'Vente et location')}${opt('sale', veilleView.rs, 'Vente')}${opt('rent', veilleView.rs, 'Location')}</select>
       <select id="veille-type" class="search-select">${opt('', veilleView.type, 'Tous les types')}${Object.keys(TYPE_FR).map(t => opt(t, veilleView.type, TYPE_FR[t])).join('')}</select>
+      <input type="number" id="veille-prix" class="search-input" min="0" step="any" inputmode="numeric" placeholder="Budget max (FCFA)" aria-label="Budget maximum en FCFA" value="${escAttr(veilleView.prixMax)}">
     </div>
     <p class="item-meta" id="veille-count"></p>
     <div id="veille-list"></div>`;
 
   document.getElementById('veille-q').addEventListener('input', e => { veilleView.q = e.target.value; renderVeille(); });
+  document.getElementById('veille-prix').addEventListener('input', e => { veilleView.prixMax = e.target.value; renderVeille(); });
   ['source', 'rs', 'type'].forEach(k => document.getElementById('veille-' + k)
     .addEventListener('change', e => { veilleView[k] = e.target.value; renderVeille(); }));
   ['statut', 'periode'].forEach(k => document.getElementById('veille-' + k)
@@ -89,12 +91,17 @@ async function showVeille(force) {
   renderVeille();
 }
 
+/* Budget : sur le prix TOTAL (ou le loyer). Une annonce sans prix total —
+   souvent un terrain affiché au m² sans surface — est masquée, et renderVeille
+   dit combien : même règle que les annonces des groupes. */
 function filtrerVeille(rows, v) {
+  const max = Number(v.prixMax) || 0;
   const mots = looseKey(v.q).split(/\s+/).filter(Boolean);
   return rows.filter(a => {
     if (v.source && a.source !== v.source) return false;
     if (v.rs && a.rent_sale !== v.rs) return false;
     if (v.type && a.type !== v.type) return false;
+    if (max && !(a.price > 0 && a.price <= max)) return false;
     const tout = looseKey([a.title, a.district, TYPE_FR[a.type]].filter(Boolean).join(' '));
     return mots.every(m => tout.includes(m));
   });
@@ -105,7 +112,12 @@ function renderVeille() {
   if (!liste) return;
   const rows = filtrerVeille(veilleView.rows, veilleView);
   const compteur = document.getElementById('veille-count');
-  if (compteur) compteur.textContent = rows.length + ' annonce(s), les plus récentes d’abord';
+  if (compteur) {
+    const sansPrix = Number(veilleView.prixMax) > 0
+      ? filtrerVeille(veilleView.rows, { ...veilleView, prixMax: '' }).filter(a => !(a.price > 0)).length : 0;
+    compteur.textContent = rows.length + ' annonce(s), les plus récentes d’abord'
+      + (sansPrix ? ' — ' + sansPrix + ' sans prix total, masquée(s) par le budget' : '');
+  }
   liste.innerHTML = rows.length ? rows.map(veilleCard).join('') : '<p>Aucune annonce pour ces critères.</p>';
 }
 

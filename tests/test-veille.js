@@ -82,6 +82,9 @@ function run() {
   ok('une adresse autre que https ne devient pas un lien', !E.veilleCard({ ...ligne, url: 'javascript:alert(1)' }).includes('javascript:'));
   ok('filtre par quartier, sans accents', E.filtrerVeille([ligne], { q: 'bali appartement' }).length === 1
     && E.filtrerVeille([ligne], { q: 'akwa' }).length === 0);
+  const prix = m => E.filtrerVeille([ligne, { ...ligne, id: 2, price: 500000 }, { ...ligne, id: 3, price: null, price_m2: 15000 }],
+    { q: '', prixMax: m }).map(a => a.id).join();
+  ok('budget max : plafond compris, sans prix total masqué, vide = tout', prix('300000') === '1' && prix('') === '1,2,3');
   const index = lire('index.html');
   ok('index.html charge veille.js APRÈS app.js', index.indexOf('assets/js/veille.js') > index.indexOf('assets/js/app.js'));
   return { title: 'Annonces des sites', checks };
