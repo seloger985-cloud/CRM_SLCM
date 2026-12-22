@@ -1338,6 +1338,7 @@ async function showProperties(force) {
       <button onclick="showInbox()" class="ghost-btn" title="Coller un message reçu d'un confrère">Depuis un message</button>
       <button onclick="showConfreres()" class="ghost-btn" title="Le répertoire des confrères">Confrères</button>
       <button onclick="showCaptures()" class="ghost-btn" title="Tout ce qui circule dans les groupes WhatsApp, publié ou non">Annonces des groupes</button>
+      <button onclick="showVeille()" class="ghost-btn" title="Les biens publiés chaque jour sur CoinAfrique et Koutchoumi">Annonces des sites</button>
       <button onclick="toggleUnits()" class="ghost-btn" id="units-toggle" title="Les logements d'un immeuble sont masqués par défaut">${propsView.showUnits ? 'Masquer' : 'Afficher'} les logements</button>
       <button onclick="exportCSV('properties')" class="ghost-btn" title="Exporter en CSV">Export CSV</button>
       <button onclick="showProperties(true)" class="ghost-btn" title="Recharger depuis selogercm.com">↻</button>
@@ -3394,6 +3395,8 @@ function escAttr(v) {
 function showPropertyForm(property = null, draft = null, back = null) {
   /* Seul « Créer la fiche » d'une annonce captée garde le lien (sql/16). */
   if (back !== 'captures') captureEnCours = null;
+  /* Même règle pour une annonce des sites (veille.js, sql/31). */
+  if (back !== 'veille') veilleEnCours = null;
   const v = property || draft || {};
   const editing = !!property;
   /* En création, on reprend le dernier choix de l'agent ; en modification,
@@ -3511,7 +3514,7 @@ function showPropertyForm(property = null, draft = null, back = null) {
         <textarea id="property-description">${escHtml(v.description || '')}</textarea>
       </div>
       <button type="submit" class="btn btn-primary">${editing ? 'Enregistrer' : 'Ajouter'}</button>
-      <button type="button" onclick="${back === 'inbox' ? 'showInbox()' : back === 'captures' ? 'showCaptures()' : 'showProperties()'}" class="btn btn-outline">Annuler</button>
+      <button type="button" onclick="${back === 'inbox' ? 'showInbox()' : back === 'captures' ? 'showCaptures()' : back === 'veille' ? 'showVeille()' : 'showProperties()'}" class="btn btn-outline">Annuler</button>
     </form>
   `;
 
@@ -6101,6 +6104,7 @@ async function saveProperty(id) {
       const r = capView.rows.find(x => x.id === capId);
       if (r && !lien.error) { r.statut = 'promue'; r.property_id = data[0].id; }
     }
+    if (!id && data && data[0]) await relierVeille(data[0].id);
 
     rememberChoice('property-type', property.type);
     rememberChoice('property-status', property.status);
@@ -6526,6 +6530,9 @@ const TABLE_COLS = {
   /* sql/16 : les annonces captées dans les groupes WhatsApp. `wa_alias`
      ci-dessus est le nom d'un confrère dans les exports. */
   annonces_captees: 'id,message,empreinte,posted_at,groupe,auteur,statut,title,type,rent_sale,price,price_m2,surface_m2,district,address,bedrooms,furnished,contact,manquant,erreur,property_id,created_at',
+  /* sql/31 : les annonces relevées sur les sites (veille.js). */
+  annonces_sites: 'id,source,url,title,type,rent_sale,price,price_m2,surface_m2,bedrooms,district,ville,published_at,statut,property_id,created_at',
+  veille_sources: 'code,nom,actif,dernier_le,dernier_neuf,erreur',
   activities: 'id,type,client_id,property_id,notes,date,created_at,outcome,next_step,next_date,next_done_at',
   tasks:      'id,title,description,due_date,status,created_at',
   /* CORRECTIF 31/08/2026 — `accompte` et `reste` étaient demandés ici alors
